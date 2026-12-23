@@ -1,0 +1,3452 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>佛光寺全寺格局与大唐木构之巅 | Foguang Temple Precinct &amp; East Hall (AD 857)</title>
+  <script type="importmap">{
+  "imports": {
+    "three": "./assets/three.module.min.js",
+    "three/addons/": "./assets/"
+  }
+}</script>
+  <style>
+    :root {
+      --bg-ink: rgba(16, 15, 14, 0.80);
+      --bg-ink-strong: rgba(14, 13, 12, 0.94);
+      --border-bronze: rgba(202, 168, 120, 0.28);
+      --border-bronze-strong: rgba(202, 168, 120, 0.62);
+      --text-parchment: #f2ece1;
+      --text-muted: #b8ae9e;
+      --accent-gold: #cfa568;
+      --accent-vermilion: #9d3d2f;
+      --font-serif: "Songti SC", "STSong", "Noto Serif SC", "SimSun", "FangSong", Georgia, serif;
+      --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #141311;
+      color: var(--text-parchment);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 1;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+    }
+
+    .panel {
+      background: var(--bg-ink);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border-bronze);
+      border-radius: 6px;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+    }
+
+    #title-block {
+      position: fixed;
+      top: 20px;
+      left: 24px;
+      z-index: 20;
+      pointer-events: none;
+      max-width: 470px;
+      text-shadow: 0 2px 14px rgba(0, 0, 0, 0.78);
+      transition: opacity 0.35s ease;
+    }
+
+    .title-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      color: var(--accent-gold);
+      margin-bottom: 4px;
+    }
+
+    .seal-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      background: var(--accent-vermilion);
+      border-radius: 1px;
+      box-shadow: 0 0 8px rgba(157, 61, 47, 0.65);
+    }
+
+    #title-block h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(22px, 2.2vw, 32px);
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      line-height: 1.18;
+      color: #f7f2e8;
+    }
+
+    #title-block .subtitle-en {
+      font-size: 11px;
+      font-weight: 300;
+      letter-spacing: 0.05em;
+      color: rgba(242, 236, 225, 0.8);
+      margin-top: 4px;
+    }
+
+    #top-actions {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      z-index: 25;
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      transition: opacity 0.35s ease;
+    }
+
+    .btn {
+      appearance: none;
+      background: var(--bg-ink);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid var(--border-bronze);
+      color: var(--text-parchment);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      padding: 6px 11px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      border-color: var(--border-bronze-strong);
+      background: rgba(38, 34, 28, 0.92);
+      color: #fff;
+    }
+
+    .btn.active {
+      background: rgba(157, 61, 47, 0.86);
+      border-color: rgba(226, 178, 120, 0.78);
+      color: #fff8ee;
+    }
+
+    .btn.gold-active {
+      background: rgba(207, 165, 104, 0.28);
+      border-color: var(--accent-gold);
+      color: #fff4df;
+    }
+
+    #bottom-dock {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 25;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      max-width: calc(100vw - 24px);
+      transition: opacity 0.35s ease;
+    }
+
+    .dock-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 6px 8px;
+    }
+
+    .dock-divider {
+      width: 1px;
+      height: 18px;
+      background: var(--border-bronze);
+      margin: 0 3px;
+    }
+
+    .dock-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      letter-spacing: 0.05em;
+      padding: 0 4px;
+    }
+
+    .btn-sm {
+      font-size: 11.5px;
+      padding: 5px 9px;
+      border-radius: 4px;
+      border-color: rgba(202, 168, 120, 0.22);
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    #layer-strip, #cutaway-toggles {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+      font-size: 11.5px;
+    }
+
+    #layer-strip.visible, #cutaway-toggles.visible { display: flex; }
+
+    #cutaway-toggles label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+
+    #cutaway-toggles input[type="checkbox"] {
+      accent-color: var(--accent-gold);
+      cursor: pointer;
+    }
+
+    .chip {
+      font-size: 11px;
+      padding: 4px 10px;
+      border-radius: 99px;
+      border: 1px solid rgba(202, 168, 120, 0.28);
+      background: rgba(20, 18, 16, 0.78);
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .chip:hover { color: var(--text-parchment); border-color: var(--border-bronze-strong); }
+    .chip.active {
+      background: rgba(207, 165, 104, 0.28);
+      border-color: var(--accent-gold);
+      color: #fff7e6;
+    }
+
+    #tour-caption {
+      position: fixed;
+      bottom: 114px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 26;
+      width: min(660px, calc(100vw - 32px));
+      padding: 13px 17px;
+      display: none;
+    }
+
+    #tour-caption.visible { display: block; }
+
+    .tour-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 5px;
+      gap: 8px;
+    }
+
+    .tour-step-title {
+      font-family: var(--font-serif);
+      font-size: 15px;
+      color: var(--accent-gold);
+      letter-spacing: 0.06em;
+    }
+
+    .tour-controls { display: flex; gap: 5px; }
+
+    .tour-desc {
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: var(--text-parchment);
+    }
+
+    .tour-progress {
+      width: 100%;
+      height: 2px;
+      background: rgba(255, 255, 255, 0.14);
+      margin-top: 9px;
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .tour-progress-bar {
+      height: 100%;
+      width: 0%;
+      background: var(--accent-gold);
+      transition: width 0.12s linear;
+    }
+
+    #info-drawer {
+      position: fixed;
+      top: 70px;
+      right: 20px;
+      width: min(340px, calc(100vw - 32px));
+      max-height: calc(100vh - 186px);
+      overflow-y: auto;
+      z-index: 30;
+      padding: 16px 18px;
+      display: none;
+    }
+
+    #info-drawer.visible { display: block; }
+
+    .drawer-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+
+    .drawer-title {
+      font-family: var(--font-serif);
+      font-size: 17px;
+      letter-spacing: 0.05em;
+      color: #f7f1e7;
+    }
+
+    .drawer-close {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      font-size: 18px;
+      cursor: pointer;
+      line-height: 1;
+      padding: 2px 4px;
+    }
+
+    .drawer-close:hover { color: #fff; }
+
+    .evidence-badge {
+      display: inline-block;
+      font-size: 10.5px;
+      letter-spacing: 0.08em;
+      padding: 2px 8px;
+      border-radius: 3px;
+      margin-bottom: 10px;
+      border: 1px solid rgba(207, 165, 104, 0.45);
+      background: rgba(207, 165, 104, 0.14);
+      color: var(--accent-gold);
+    }
+
+    .evidence-badge.extant {
+      border-color: rgba(157, 61, 47, 0.65);
+      background: rgba(157, 61, 47, 0.25);
+      color: #f3c4b8;
+    }
+
+    .drawer-body {
+      font-size: 12.5px;
+      line-height: 1.72;
+      color: #e0d8ca;
+    }
+
+    .drawer-body p { margin-bottom: 9px; }
+    .drawer-body strong { color: var(--accent-gold); font-weight: 500; }
+
+    .drawer-note {
+      font-size: 11px;
+      color: var(--text-muted);
+      border-top: 1px solid rgba(202, 168, 120, 0.18);
+      padding-top: 9px;
+      margin-top: 10px;
+    }
+
+    #dougong-hud {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 28;
+      display: none;
+      align-items: center;
+      gap: 16px;
+      padding: 12px 18px;
+      width: min(670px, calc(100vw - 32px));
+    }
+
+    #dougong-hud.visible { display: flex; }
+
+    .slider-wrap {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .slider-label-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 3px;
+      background: rgba(207, 165, 104, 0.38);
+      border-radius: 2px;
+      outline: none;
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--accent-gold);
+      border: 2px solid #161412;
+      cursor: pointer;
+    }
+
+    #hotspots-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 15;
+      transition: opacity 0.3s ease;
+    }
+
+    .hotspot-pin {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      pointer-events: auto;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .hotspot-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #f6ecda;
+      border: 2px solid var(--accent-gold);
+      box-shadow: 0 0 0 0 rgba(207, 165, 104, 0.7);
+      animation: pulsePin 2.2s infinite;
+    }
+
+    @keyframes pulsePin {
+      0% { box-shadow: 0 0 0 0 rgba(207, 165, 104, 0.65); }
+      70% { box-shadow: 0 0 0 8px rgba(207, 165, 104, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(207, 165, 104, 0); }
+    }
+
+    .hotspot-tag {
+      font-size: 11px;
+      letter-spacing: 0.04em;
+      padding: 2px 7px;
+      border-radius: 3px;
+      background: rgba(16, 15, 14, 0.76);
+      border: 1px solid rgba(202, 168, 120, 0.35);
+      color: var(--text-parchment);
+      white-space: nowrap;
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+    }
+
+    #note-modal, #export-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(8, 7, 6, 0.76);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    #export-modal {
+      z-index: 60;
+    }
+
+    #note-modal.visible, #export-modal.visible { display: flex; }
+
+    .export-status {
+      padding: 12px 14px;
+      border-radius: 6px;
+      border: 1px solid rgba(207, 165, 104, 0.35);
+      background: rgba(255, 255, 255, 0.04);
+      font-size: 12.5px;
+      line-height: 1.7;
+      color: #f2ece1;
+      margin: 12px 0;
+      white-space: pre-line;
+    }
+
+    .export-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 14px;
+    }
+
+    .modal-card {
+      width: min(740px, 100%);
+      max-height: 86vh;
+      overflow-y: auto;
+      padding: 24px 28px;
+      background: var(--bg-ink-strong);
+      border: 1px solid var(--border-bronze-strong);
+      border-radius: 8px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    .modal-card h2 {
+      font-family: var(--font-serif);
+      font-size: 20px;
+      color: var(--accent-gold);
+      letter-spacing: 0.08em;
+      margin-bottom: 12px;
+    }
+
+    .modal-disclaimer {
+      padding: 10px 14px;
+      border-left: 3px solid var(--accent-vermilion);
+      background: rgba(157, 61, 47, 0.16);
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: #f6e7e2;
+      margin-bottom: 14px;
+    }
+
+    .modal-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 12px 0 14px;
+      font-size: 12px;
+    }
+
+    .modal-table th, .modal-table td {
+      border: 1px solid rgba(202, 168, 120, 0.22);
+      padding: 7px 10px;
+      text-align: left;
+      line-height: 1.5;
+    }
+
+    .modal-table th {
+      color: var(--accent-gold);
+      background: rgba(207, 165, 104, 0.08);
+      font-weight: 500;
+    }
+
+    .kbd {
+      display: inline-block;
+      padding: 1px 6px;
+      border: 1px solid rgba(202, 168, 120, 0.4);
+      border-radius: 3px;
+      font-size: 11px;
+      color: var(--accent-gold);
+      margin-right: 4px;
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    #restore-ui-btn {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      z-index: 40;
+      display: none;
+    }
+
+    body.clean-mode #title-block,
+    body.clean-mode #top-actions,
+    body.clean-mode #bottom-dock,
+    body.clean-mode #hotspots-layer,
+    body.clean-mode #info-drawer,
+    body.clean-mode #tour-caption {
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
+
+    body.clean-mode #restore-ui-btn { display: inline-flex; }
+
+    #loading-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: #141210;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      transition: opacity 0.6s ease;
+    }
+
+    #loading-overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .loading-title {
+      font-family: var(--font-serif);
+      font-size: 24px;
+      letter-spacing: 0.18em;
+      color: var(--text-parchment);
+    }
+
+    .loading-sub {
+      font-size: 12px;
+      letter-spacing: 0.12em;
+      color: var(--accent-gold);
+    }
+
+    .loading-bar {
+      width: 240px;
+      height: 2px;
+      background: rgba(207, 165, 104, 0.22);
+      overflow: hidden;
+      border-radius: 2px;
+    }
+
+    .loading-bar-inner {
+      width: 45%;
+      height: 100%;
+      background: var(--accent-gold);
+      animation: loadPulse 1.15s infinite ease-in-out;
+    }
+
+    @keyframes loadPulse {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(260%); }
+    }
+
+    @media (max-width: 1180px) {
+      #title-block { top: 14px; left: 16px; max-width: 320px; }
+      #top-actions { top: 14px; right: 14px; }
+      .btn { padding: 5px 8px; font-size: 11px; }
+      #info-drawer { top: 64px; right: 14px; width: 295px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="loading-overlay" class="">
+    <div class="loading-title">佛光寺全寺格局与大唐木构之巅</div>
+    <div class="loading-sub">正在构筑五台山麓非对称台地与唐大中十一年东大殿大木作…</div>
+    <div class="loading-bar"><div class="loading-bar-inner"></div></div>
+  </div>
+
+  <div id="canvas-container"></div>
+  <div id="hotspots-layer"></div>
+
+  <header id="title-block">
+    <div class="title-meta">
+      <span class="seal-dot"></span>
+      <span>山西古建数字档案 · 01</span>
+      <span>·</span>
+      <span>唐大中十一年（公元 857 年）</span>
+    </div>
+    <h1>佛光寺全寺格局与大唐木构之巅</h1>
+    <div class="subtitle-en">Foguang Temple Precinct &amp; East Hall (AD 857) — Tang Dynasty Timber Architecture</div>
+  </header>
+
+  <div id="top-actions">
+    <button class="btn" data-time="dawn">晨曦</button>
+    <button class="btn gold-active" data-time="noon">正昼</button>
+    <button class="btn" data-time="dusk">暮色</button>
+    <button class="btn" id="btn-blueprint" title="切换沧桑现貌与测绘透视 (X)">测绘透视</button>
+    <button class="btn gold-active" id="btn-hotspots" title="显示或隐藏热点标注">热点标注</button>
+    <button class="btn" id="btn-dougong-explorer">单组七铺作斗拱解析</button>
+    <button class="btn" id="btn-note">复原说明</button>
+    <button class="btn" id="btn-clean" title="隐藏全部界面 (H)">纯净展示</button>
+    
+  </div>
+
+  <div id="bottom-dock">
+    <div id="layer-strip" class="panel">
+      <span class="dock-label">东大殿层级高亮</span>
+      <button class="chip" data-layer="platform">台基</button>
+      <button class="chip" data-layer="columns">金箱斗底槽柱网</button>
+      <button class="chip" data-layer="dougong">七铺作斗拱</button>
+      <button class="chip" data-layer="mingfu">明栿与平暗</button>
+      <button class="chip" data-layer="caofu">草栿屋架</button>
+      <button class="chip" data-layer="roof">庑殿屋面</button>
+    </div>
+
+    <div id="cutaway-toggles" class="panel">
+      <label><input type="checkbox" id="chk-peel-roof" checked=""> 掀开前坡屋面</label>
+      <label><input type="checkbox" id="chk-peel-ceiling" checked=""> 掀开平暗天花</label>
+    </div>
+
+    <div class="panel dock-row">
+      <span class="dock-label">机位</span>
+      <button class="btn btn-sm gold-active" data-cam="hero">高台仰视</button>
+      <button class="btn btn-sm" data-cam="precinct">全寺鸟瞰</button>
+      <button class="btn btn-sm" data-cam="front">正立面轴测</button>
+      <button class="btn btn-sm" data-cam="dougong">七铺作微距</button>
+      <button class="btn btn-sm" data-cam="interior">殿内明栿</button>
+      <button class="btn btn-sm" data-cam="wenshu">下院文殊殿</button>
+
+      <div class="dock-divider"></div>
+
+      <span class="dock-label">大木作解析</span>
+      <button class="btn btn-sm gold-active" data-mode="assembled">完整态</button>
+      <button class="btn btn-sm" data-mode="cutaway">分层剖切</button>
+      <button class="btn btn-sm" data-mode="exploded">爆炸拆解</button>
+
+      <div class="dock-divider"></div>
+
+      <button class="btn btn-sm" id="btn-tour">自动导览</button>
+    </div>
+  </div>
+
+  <div id="tour-caption" class="panel">
+    <div class="tour-header">
+      <div class="tour-step-title" id="tour-step-title">节点 1/6</div>
+      <div class="tour-controls">
+        <button class="btn btn-sm" id="tour-pause">暂停</button>
+        <button class="btn btn-sm" id="tour-restart">重播</button>
+        <button class="btn btn-sm" id="tour-exit">退出</button>
+      </div>
+    </div>
+    <div class="tour-desc" id="tour-desc"></div>
+    <div class="tour-progress"><div class="tour-progress-bar" id="tour-progress-bar"></div></div>
+  </div>
+
+  <div id="dougong-hud" class="panel">
+    <button class="btn" id="btn-exit-dougong">← 返回全寺场景</button>
+    <div class="slider-wrap">
+      <div class="slider-label-row">
+        <span>七铺作双抄双下昂 · 爆炸拆解（点击任意构件查看力学作用）</span>
+        <span id="dougong-explode-val">0%</span>
+      </div>
+      <input type="range" id="dougong-slider" min="0" max="100" value="0">
+    </div>
+  </div>
+
+  <aside id="info-drawer" class="panel">
+    <div class="drawer-top">
+      <div class="drawer-title" id="drawer-title">构件说明</div>
+      <button class="drawer-close" id="drawer-close" aria-label="关闭">×</button>
+    </div>
+    <div class="evidence-badge extant" id="drawer-badge">现存实貌</div>
+    <div class="drawer-body" id="drawer-body"></div>
+    <div class="drawer-note">点击任意热点或构件可切换查看；按 Esc 关闭面板。</div>
+  </aside>
+
+  <div id="note-modal">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h2>复原说明与文物证据边界</h2>
+        <button class="drawer-close" id="note-close" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-disclaimer">
+        <strong>学术声明：</strong>当前版本为基于公开建筑史料与营造特征的展示性三维复原，非毫米级考古测绘定论。尺寸参数按公开比例推演，严禁伪造测绘数据、论文页码或虚构学者引文。
+      </div>
+      <p style="font-size:12.5px;line-height:1.72;color:#dfd7c9;">
+        佛光寺位于山西省忻州市五台县豆村镇，依五台山麓三面环山之势<strong>坐东朝西</strong>，全寺顺应山坡自然高差呈<strong>非对称台地格局</strong>：下院（Y=0）西设天王殿（山门），北立金代七间文殊殿（坐北朝南），南设较小的伽蓝殿（坐南朝北），院中矗立唐乾符四年（877年）石经幢；中段过渡台地（Y=3.2m）偏南设配殿；高台之上（Y=9.0m，下砌砖窑洞与陡峭中央踏道）由<strong>唐大中十一年（857年）东大殿</strong>居中统摄，其东南山坡独立平台上矗立<strong>北魏祖师塔</strong>。
+      </p>
+      <table class="modal-table">
+        <thead>
+          <tr>
+            <th>部位 / 建筑</th>
+            <th>时代与形制特征</th>
+            <th>证据层级</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>东大殿台基与柱网</td>
+            <td>面阔七间、进深四间，金箱斗底槽 36 柱，无普拍枋</td>
+            <td>现存实貌</td>
+          </tr>
+          <tr>
+            <td>七铺作柱头与单补间</td>
+            <td>双抄双下昂、重拱偷心造，每间仅一朵补间铺作</td>
+            <td>现存实貌</td>
+          </tr>
+          <tr>
+            <td>明栿平暗与草栿屋架</td>
+            <td>下为月梁明栿与平暗天花，上为隐蔽草栿/叉手/托脚</td>
+            <td>公开营造规范参照</td>
+          </tr>
+          <tr>
+            <td>庑殿顶举折与鸱尾</td>
+            <td>单檐平缓屋面（约 1:4.6），深远出檐，两端唐式鸱尾</td>
+            <td>现存实貌</td>
+          </tr>
+          <tr>
+            <td>金代文殊殿（下院北）</td>
+            <td>建于 1137 年，七间单檐悬山顶与殿内“减柱造”</td>
+            <td>现存实貌</td>
+          </tr>
+          <tr>
+            <td>北魏祖师塔（东南坡）</td>
+            <td>六角形双层白灰砖塔，上层具古朴人字拱</td>
+            <td>现存实貌</td>
+          </tr>
+          <tr>
+            <td>地形、配殿与佛坛塑像</td>
+            <td>五台山麓高差起伏、院落铺装与佛坛塑像剪影</td>
+            <td>展示用结构简化</td>
+          </tr>
+        </tbody>
+      </table>
+      <p style="font-size:11.5px;color:#b8ae9e;line-height:1.8;">
+        <strong>快捷键：</strong>
+        <span class="kbd">1-6</span>切换机位
+        <span class="kbd">Space</span>播放/暂停导览
+        <span class="kbd">X</span>测绘透视
+        <span class="kbd">E</span>爆炸拆解
+        <span class="kbd">H</span>纯净展示
+        <span class="kbd">R</span>重置视角
+        <span class="kbd">Esc</span>关闭弹窗
+      </p>
+    </div>
+  </div>
+
+  
+
+  <button class="btn" id="restore-ui-btn">显示界面 (H)</button>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    /* =====================================================================
+       1. GEOGRAPHICAL COORDINATE SYSTEM & ARCHITECTURAL CONSTANTS
+       East = -Z (uphill), West = +Z (entrance), North = -X, South = +X
+       ===================================================================== */
+    const TERRACE = {
+      lowerY: 0.0,
+      midY: 3.2,
+      upperY: 9.0,
+      zushiY: 10.2,
+    };
+
+    // East Hall local coordinates (mounted inside eastHallRoot at (0, 9.0, 0))
+    // 7 bays wide: 4.3, 4.7, 4.9, 5.1, 4.9, 4.7, 4.3 => total 32.9m (-16.45 .. +16.45)
+    // 4 bays deep: 4.3, 4.5, 4.5, 4.3 => total 17.6m (-8.8 .. +8.8)
+    const EH = {
+      plinthH: 1.0,
+      colX: [-16.45, -12.15, -7.45, -2.55, 2.55, 7.45, 12.15, 16.45],
+      colZ: [-8.8, -4.5, 0.0, 4.5, 8.8],
+      colH: 5.0,
+      colBaseR: 0.31,
+      colTopR: 0.27,
+      dougongH: 2.3,
+      roofHalfW: 20.05, // ~3.6m deep overhang beyond outer columns
+      roofHalfD: 12.4,
+      ridgeHalfW: 8.2,
+      eaveY: 8.05,      // local Y (1.0 plinth + 5.0 col + ~2.05 dougong eave seat)
+      ridgeY: 13.45,    // local Y -> rise 5.4m over 12.4m run => gentle Tang ~1:4.6 ratio
+    };
+
+    function eastHallRoofY(x, z) {
+      const ax = Math.abs(x);
+      const az = Math.abs(z);
+      const tz = Math.max(0, Math.min(1, az / EH.roofHalfD));
+      const tx = ax <= EH.ridgeHalfW ? 0 : Math.max(0, Math.min(1, (ax - EH.ridgeHalfW) / (EH.roofHalfW - EH.ridgeHalfW)));
+      const t = Math.max(tx, tz);
+      // Concave Tang 举折 curve + subtle corner lift (翼角起翘)
+      const baseH = EH.ridgeY - (EH.ridgeY - EH.eaveY) * Math.pow(t, 1.32);
+      const cornerLift = Math.pow(tx, 2.2) * Math.pow(tz, 2.2) * 0.48;
+      return baseH + cornerLift;
+    }
+
+    function colRise(x, z) {
+      const rx = Math.pow(Math.abs(x) / 16.45, 2);
+      const rz = Math.pow(Math.abs(z) / 8.8, 1.6);
+      return 0.20 * (rx * 0.72 + rz * 0.28);
+    }
+
+    /* =====================================================================
+       2. DETERMINISTIC ANALYTIC TERRAIN HEIGHTFIELD (ZERO CLIPPING!)
+       ===================================================================== */
+    function smoothstep(edge0, edge1, x) {
+      const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+      return t * t * (3 - 2 * t);
+    }
+
+    function rectMask(x, z, x0, x1, z0, z1, feather = 5.0) {
+      const mx = smoothstep(x0 - feather, x0, x) * (1 - smoothstep(x1, x1 + feather, x));
+      const mz = smoothstep(z0 - feather, z0, z) * (1 - smoothstep(z1, z1 + feather, z));
+      return mx * mz;
+    }
+
+    function getTerrainHeight(x, z) {
+      // Natural Wutai horseshoe valley rising East (-Z), North (-X), South (+X), open West (+Z)
+      const eastSlope = Math.max(0, 18 - z) * 0.34;
+      const sideSlope = Math.max(0, Math.abs(x) - 26) * 0.28;
+      const undulation = Math.sin(x * 0.045) * 1.4 + Math.cos(z * 0.042) * 1.2 + Math.sin((x + z) * 0.025) * 2.2;
+      let h = eastSlope + sideSlope + undulation * smoothstep(18, 42, Math.hypot(x, z - 30));
+
+      // Carve depressed flat footprints (0.08m below paving slabs)
+      const mLower = rectMask(x, z, -30, 30, 36, 73, 4.5);
+      const mMid = rectMask(x, z, -24, 24, 23, 35, 4.0);
+      const mUpper = rectMask(x, z, -24.5, 24.5, -14.5, 18.5, 4.5);
+      const mZushi = rectMask(x, z, 22, 32, -10, 0, 3.8);
+      const mStairUpper = rectMask(x, z, -5.5, 5.5, 18, 25, 2.5);
+
+      h = THREE.MathUtils.lerp(h, -0.08, mLower);
+      h = THREE.MathUtils.lerp(h, TERRACE.midY - 0.08, mMid);
+      h = THREE.MathUtils.lerp(h, TERRACE.upperY - 0.08, mUpper);
+      h = THREE.MathUtils.lerp(h, TERRACE.zushiY - 0.08, mZushi);
+      // Smoothly ramp stair corridor between midY and upperY
+      if (mStairUpper > 0.01) {
+        const stairT = Math.max(0, Math.min(1, (24.5 - z) / 6.5));
+        const stairTarget = THREE.MathUtils.lerp(TERRACE.midY - 0.12, TERRACE.upperY - 0.12, stairT);
+        h = THREE.MathUtils.lerp(h, stairTarget, mStairUpper);
+      }
+      return h;
+    }
+
+    /* =====================================================================
+       3. STATE, RENDERER, CAMERAS & ORBITCONTROLS
+       ===================================================================== */
+    const state = {
+      timeOfDay: 'noon',
+      blueprint: false,
+      dissectMode: 'assembled',
+      peelRoof: true,
+      peelCeiling: true,
+      activeLayer: null,
+      showHotspots: true,
+      inDougongExplorer: false,
+      dougongExplode: 0,
+      tourActive: false,
+      tourPaused: false,
+      tourIndex: 0,
+      tourNodeElapsed: 0,
+      cleanMode: false,
+    };
+
+    const container = document.getElementById('canvas-container');
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    } catch (e) {
+      container.innerHTML = '<div style="display:flex;height:100vh;align-items:center;justify-content:center;color:#f2ece1;font-family:serif;padding:24px;text-align:center;">当前浏览器不支持 WebGL，请使用新版 Chrome / Edge / Safari 打开。</div>';
+      throw e;
+    }
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.06;
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0xcbd3da, 0.0042);
+
+    const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.25, 480);
+    // Default Hero Landing View: looking up steep stone staircase & cave dwellings toward East Hall!
+    camera.position.set(16.5, 9.6, 36.5);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.maxDistance = 185;
+    controls.minDistance = 2.0;
+    controls.maxPolarAngle = Math.PI * 0.492;
+    controls.target.set(0, 14.2, 2.0);
+
+    // Dedicated Dougong Explorer Scene & OrbitControls
+    const explorerScene = new THREE.Scene();
+    explorerScene.background = new THREE.Color(0x16191d);
+    const explorerCamera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 60);
+    explorerCamera.position.set(4.5, 2.5, 5.4);
+    const explorerControls = new OrbitControls(explorerCamera, renderer.domElement);
+    explorerControls.enableDamping = true;
+    explorerControls.dampingFactor = 0.06;
+    explorerControls.target.set(0, 0.45, 0.65);
+    explorerControls.enabled = false;
+
+    /* =====================================================================
+       4. PROCEDURAL CANVAS TEXTURES & DUAL-MODE MATERIALS (ZERO FLICKERING!)
+       ===================================================================== */
+    function makeTex(w, h, drawFn, rx = 1, ry = 1) {
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const ctx = c.getContext('2d');
+      drawFn(ctx, w, h);
+      const t = new THREE.CanvasTexture(c);
+      t.wrapS = THREE.RepeatWrapping;
+      t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(rx, ry);
+      t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    }
+
+    const texTimberRed = makeTex(512, 512, (ctx, w, h) => {
+      ctx.fillStyle = '#6f2e24';
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 420; i++) {
+        const y = Math.random() * h;
+        const a = 0.04 + Math.random() * 0.12;
+        ctx.fillStyle = Math.random() > 0.45 ? `rgba(48,18,14,${a})` : `rgba(142,68,50,${a})`;
+        ctx.fillRect(0, y, w, 1 + Math.random() * 2.5);
+      }
+      for (let i = 0; i < 80; i++) {
+        ctx.fillStyle = `rgba(28,16,12,${Math.random() * 0.08})`;
+        ctx.fillRect(Math.random() * w, 0, 2 + Math.random() * 7, h);
+      }
+    }, 1, 2);
+
+    const texTimberPine = makeTex(512, 512, (ctx, w, h) => {
+      ctx.fillStyle = '#927958';
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 460; i++) {
+        const y = Math.random() * h;
+        const a = 0.05 + Math.random() * 0.14;
+        ctx.fillStyle = Math.random() > 0.5 ? `rgba(68,52,36,${a})` : `rgba(182,158,124,${a})`;
+        ctx.fillRect(0, y, w, 1 + Math.random() * 2.2);
+      }
+    }, 2, 1);
+
+    const texPlaster = makeTex(512, 512, (ctx, w, h) => {
+      ctx.fillStyle = '#dfd8ca';
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 2200; i++) {
+        const x = Math.random() * w, y = Math.random() * h;
+        ctx.fillStyle = Math.random() > 0.5 ? `rgba(164,154,136,${Math.random() * 0.11})` : `rgba(242,238,228,${Math.random() * 0.11})`;
+        ctx.beginPath(); ctx.arc(x, y, 1 + Math.random() * 4.5, 0, Math.PI * 2); ctx.fill();
+      }
+    }, 1, 1);
+
+    const texRoofTile = makeTex(512, 512, (ctx, w, h) => {
+      ctx.fillStyle = '#474c53';
+      ctx.fillRect(0, 0, w, h);
+      for (let y = 0; y < h; y += 24) {
+        ctx.fillStyle = 'rgba(20,23,26,0.28)';
+        ctx.fillRect(0, y, w, 3);
+        ctx.fillStyle = 'rgba(122,128,136,0.12)';
+        ctx.fillRect(0, y + 3, w, 5);
+      }
+    }, 6, 3);
+
+    const texStone = makeTex(512, 512, (ctx, w, h) => {
+      ctx.fillStyle = '#686b6d';
+      ctx.fillRect(0, 0, w, h);
+      const rows = 12, rh = h / rows;
+      for (let r = 0; r < rows; r++) {
+        const y = r * rh, off = (r % 2) * 32;
+        for (let x = -32; x < w; x += 64) {
+          const s = 86 + Math.floor(Math.random() * 32);
+          ctx.fillStyle = `rgb(${s},${s + 2},${s + 4})`;
+          ctx.fillRect(x + off + 1, y + 1, 62, rh - 2);
+        }
+      }
+    }, 4, 2);
+
+    const texFlagstone = makeTex(512, 512, (ctx, w, h) => {
+      ctx.fillStyle = '#5c5b57';
+      ctx.fillRect(0, 0, w, h);
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const s = 82 + Math.floor(Math.random() * 24);
+          ctx.fillStyle = `rgb(${s},${s - 1},${s - 4})`;
+          ctx.fillRect(c * 64 + 2, r * 64 + 2, 60, 60);
+        }
+      }
+    }, 14, 14);
+
+    const texPlaque = makeTex(512, 160, (ctx, w, h) => {
+      ctx.fillStyle = '#1f1814';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#cfa568';
+      ctx.lineWidth = 8;
+      ctx.strokeRect(8, 8, w - 16, h - 16);
+      ctx.fillStyle = '#e6c27a';
+      ctx.font = 'bold 54px "Noto Serif SC", "Songti SC", serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('佛光真容禅寺', w / 2, h / 2 + 4);
+    }, 1, 1);
+
+    const baseMats = {
+      timberRed: new THREE.MeshStandardMaterial({ map: texTimberRed, roughness: 0.84, metalness: 0.04 }),
+      timberDark: new THREE.MeshStandardMaterial({ color: 0x3b1b16, map: texTimberRed, roughness: 0.86, metalness: 0.05 }),
+      timberPine: new THREE.MeshStandardMaterial({ map: texTimberPine, roughness: 0.90, metalness: 0.02 }),
+      plaster: new THREE.MeshStandardMaterial({ map: texPlaster, roughness: 0.94, metalness: 0.0 }),
+      roofTile: new THREE.MeshStandardMaterial({ map: texRoofTile, roughness: 0.82, metalness: 0.05 }),
+      ridgeTile: new THREE.MeshStandardMaterial({ color: 0x3a3f46, roughness: 0.78, metalness: 0.08 }),
+      stone: new THREE.MeshStandardMaterial({ map: texStone, roughness: 0.88, metalness: 0.02 }),
+      flagstone: new THREE.MeshStandardMaterial({ map: texFlagstone, roughness: 0.92, metalness: 0.02 }),
+      bronze: new THREE.MeshStandardMaterial({ color: 0x8a6d42, roughness: 0.42, metalness: 0.76 }),
+      altarClay: new THREE.MeshStandardMaterial({ color: 0xc2b296, roughness: 0.88, metalness: 0.04 }),
+      terrain: new THREE.MeshStandardMaterial({ color: 0x5b604e, roughness: 0.96, metalness: 0.0 }),
+      pineLeaf: new THREE.MeshStandardMaterial({ color: 0x2b3c29, roughness: 0.92, metalness: 0.0 }),
+      pineBark: new THREE.MeshStandardMaterial({ color: 0x4b3a2e, roughness: 0.95, metalness: 0.0 }),
+      plaque: new THREE.MeshStandardMaterial({ map: texPlaque, roughness: 0.55, metalness: 0.2 }),
+    };
+
+    // Dedicated Blueprint X-Ray materials (ZERO flickering, clean depthWrite separation!)
+    const bpEnvelopeMat = new THREE.MeshBasicMaterial({
+      color: 0x3b6ea5,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const bpTimberColMat = new THREE.MeshStandardMaterial({ color: 0xd96b38, roughness: 0.55, metalness: 0.08 });
+    const bpTimberMingfuMat = new THREE.MeshStandardMaterial({ color: 0xebcb8b, roughness: 0.52, metalness: 0.06 });
+    const bpTimberCaofuMat = new THREE.MeshStandardMaterial({ color: 0x56c8e8, roughness: 0.48, metalness: 0.1 });
+
+    // Track every mesh's weathered vs blueprint material so toggling 20+ times never leaks memory
+    const dualMeshes = [];
+    const blueprintEdges = [];
+    const clickableMeshes = [];
+    const peelableRoofMeshes = [];
+    const peelableCeilingMeshes = [];
+
+    function registerDual(mesh, bpMat, tierName = null) {
+      mesh.userData.weatheredMat = mesh.material;
+      mesh.userData.bpMat = bpMat;
+      mesh.userData.tierName = tierName;
+      dualMeshes.push(mesh);
+    }
+
+    function addDraftEdge(mesh, color = 0x8cc2f0) {
+      const edges = new THREE.EdgesGeometry(mesh.geometry, 26);
+      const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      }));
+      line.position.copy(mesh.position);
+      line.rotation.copy(mesh.rotation);
+      line.scale.copy(mesh.scale);
+      mesh.parent.add(line);
+      blueprintEdges.push(line);
+    }
+
+    function tagHotspot(obj, id) {
+      obj.traverse(c => {
+        if (c.isMesh) {
+          c.userData.hotspotId = id;
+          clickableMeshes.push(c);
+        }
+      });
+    }
+
+    /* =====================================================================
+       5. EAST HALL ROOT & 6 INDEPENDENT STRUCTURAL LAYER GROUPS
+       ===================================================================== */
+    const eastHallRoot = new THREE.Group();
+    eastHallRoot.position.set(0, TERRACE.upperY, 0);
+    scene.add(eastHallRoot);
+
+    const tierNames = ['platform', 'columns', 'dougong', 'mingfu', 'caofu', 'roof'];
+    const tierGroups = {};
+    const tierExplodeY = { platform: 0, columns: 3.4, dougong: 7.4, mingfu: 11.2, caofu: 15.2, roof: 20.2 };
+    const tierCurrentY = { platform: 0, columns: 0, dougong: 0, mingfu: 0, caofu: 0, roof: 0 };
+
+    tierNames.forEach(n => {
+      const g = new THREE.Group();
+      g.name = `eh_${n}`;
+      eastHallRoot.add(g);
+      tierGroups[n] = g;
+    });
+
+    const precinctGroup = new THREE.Group();
+    scene.add(precinctGroup);
+
+    /* =====================================================================
+       6. REUSABLE CURVED-ROOF HALL, NORTHERN WEI PAGODA & SUTRA PILLAR
+       ===================================================================== */
+    function buildCurvedGableHall({ width, depth, colH, baysX, baysZ, openFront = false, reduceInteriorCols = false, hotspotId = null }) {
+      const hall = new THREE.Group();
+
+      // Plinth extends 1.2m downward to guarantee ZERO floating
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(width + 1.6, 2.05, depth + 1.6), baseMats.stone);
+      plinth.position.y = 0.85 - 2.05 / 2;
+      plinth.castShadow = true;
+      plinth.receiveShadow = true;
+      hall.add(plinth);
+      registerDual(plinth, bpEnvelopeMat);
+      addDraftEdge(plinth);
+
+      const baseY = 0.85;
+      const dx = width / baysX;
+      const dz = depth / baysZ;
+
+      for (let ix = 0; ix <= baysX; ix++) {
+        const x = -width / 2 + ix * dx;
+        for (let iz = 0; iz <= baysZ; iz++) {
+          const z = -depth / 2 + iz * dz;
+          const isOuter = ix === 0 || ix === baysX || iz === 0 || iz === baysZ;
+          if (!isOuter && reduceInteriorCols) continue;
+          const col = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.24, colH, 10), baseMats.timberRed);
+          col.position.set(x, baseY + colH / 2, z);
+          col.castShadow = true;
+          hall.add(col);
+          registerDual(col, bpTimberColMat);
+
+          if (iz === 0 || iz === baysZ) {
+            const brk = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.62, 1.15), baseMats.timberRed);
+            brk.position.set(x, baseY + colH + 0.3, z + (iz === baysZ ? 0.25 : -0.25));
+            hall.add(brk);
+            registerDual(brk, bpTimberColMat);
+          }
+        }
+      }
+
+      // Architraves
+      [-depth / 2, depth / 2].forEach(z => {
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(width + 0.4, 0.30, 0.26), baseMats.timberRed);
+        beam.position.set(0, baseY + colH - 0.14, z);
+        hall.add(beam);
+        registerDual(beam, bpTimberColMat);
+      });
+
+      // Side gable walls + tympanum
+      [-width / 2, width / 2].forEach(x => {
+        const sw = new THREE.Mesh(new THREE.BoxGeometry(0.36, colH, depth), baseMats.plaster);
+        sw.position.set(x, baseY + colH / 2, 0);
+        sw.castShadow = true; sw.receiveShadow = true;
+        hall.add(sw);
+        registerDual(sw, bpEnvelopeMat);
+        addDraftEdge(sw);
+
+        const gShape = new THREE.Shape();
+        gShape.moveTo(-depth / 2, 0);
+        gShape.lineTo(depth / 2, 0);
+        gShape.lineTo(0, depth * 0.34);
+        gShape.closePath();
+        const gGeo = new THREE.ExtrudeGeometry(gShape, { depth: 0.32, bevelEnabled: false });
+        gGeo.rotateY(Math.PI / 2);
+        const gable = new THREE.Mesh(gGeo, baseMats.plaster);
+        gable.position.set(x - 0.16, baseY + colH, 0);
+        hall.add(gable);
+        registerDual(gable, bpEnvelopeMat);
+      });
+
+      if (!openFront) {
+        const rw = new THREE.Mesh(new THREE.BoxGeometry(width, colH, 0.36), baseMats.plaster);
+        rw.position.set(0, baseY + colH / 2, -depth / 2);
+        rw.castShadow = true;
+        hall.add(rw);
+        registerDual(rw, bpEnvelopeMat);
+        addDraftEdge(rw);
+
+        for (let ix = 0; ix < baysX; ix++) {
+          const cx = -width / 2 + (ix + 0.5) * dx;
+          const isEnd = ix === 0 || ix === baysX - 1;
+          if (isEnd) {
+            const w = new THREE.Mesh(new THREE.BoxGeometry(dx - 0.36, colH, 0.32), baseMats.plaster);
+            w.position.set(cx, baseY + colH / 2, depth / 2 - 0.08);
+            hall.add(w);
+            registerDual(w, bpEnvelopeMat);
+          } else {
+            const door = new THREE.Mesh(new THREE.BoxGeometry(dx - 0.42, colH * 0.78, 0.16), baseMats.timberDark);
+            door.position.set(cx, baseY + colH * 0.39, depth / 2 - 0.08);
+            hall.add(door);
+            registerDual(door, bpTimberColMat);
+            const transom = new THREE.Mesh(new THREE.BoxGeometry(dx - 0.36, colH * 0.22, 0.28), baseMats.plaster);
+            transom.position.set(cx, baseY + colH * 0.89, depth / 2 - 0.08);
+            hall.add(transom);
+            registerDual(transom, bpEnvelopeMat);
+          }
+        }
+      }
+
+      // Curved single-eave overhanging gable roof (单檐悬山顶)
+      const roofW = width + 2.8;
+      const roofHalfD = depth / 2 + 1.65;
+      const ridgeH = baseY + colH + 0.62 + depth * 0.34;
+      const eaveH = baseY + colH + 0.38;
+
+      [-1, 1].forEach(dir => {
+        const sGeo = new THREE.PlaneGeometry(roofW, roofHalfD, 16, 8);
+        sGeo.rotateX(-Math.PI / 2);
+        const p = sGeo.attributes.position;
+        for (let i = 0; i < p.count; i++) {
+          const zl = Math.max(0, Math.min(roofHalfD, p.getZ(i) + roofHalfD / 2));
+          const t = zl / roofHalfD;
+          p.setZ(i, zl);
+          p.setY(i, ridgeH - (ridgeH - eaveH) * Math.pow(t, 1.25));
+        }
+        p.needsUpdate = true;
+        sGeo.computeVertexNormals();
+        sGeo.computeBoundingSphere();
+        const slope = new THREE.Mesh(sGeo, baseMats.roofTile);
+        if (dir === -1) slope.rotation.y = Math.PI;
+        slope.castShadow = true; slope.receiveShadow = true;
+        hall.add(slope);
+        registerDual(slope, bpEnvelopeMat);
+        addDraftEdge(slope);
+      });
+
+      const ridge = new THREE.Mesh(new THREE.BoxGeometry(roofW + 0.2, 0.44, 0.40), baseMats.ridgeTile);
+      ridge.position.y = ridgeH + 0.2;
+      hall.add(ridge);
+      registerDual(ridge, bpEnvelopeMat);
+
+      if (hotspotId) tagHotspot(hall, hotspotId);
+      return hall;
+    }
+
+    // Northern Wei Zushi Pagoda (北魏祖师塔): white-plastered hexagonal 2-story brick pavilion pagoda
+    function buildNorthernWeiZushiPagoda() {
+      const pag = new THREE.Group();
+
+      // Masonry platform extending 1.4m downward into SE mountain slope
+      const plat = new THREE.Mesh(new THREE.BoxGeometry(9.6, 2.2, 9.6), baseMats.stone);
+      plat.position.y = -1.1;
+      plat.receiveShadow = true;
+      pag.add(plat);
+      registerDual(plat, bpEnvelopeMat);
+
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 3.5, 1.3, 6), baseMats.stone);
+      base.position.y = 0.65;
+      base.castShadow = true;
+      pag.add(base);
+      registerDual(base, bpEnvelopeMat);
+
+      const story1 = new THREE.Mesh(new THREE.CylinderGeometry(2.35, 2.55, 4.3, 6), baseMats.plaster);
+      story1.position.y = 3.45;
+      story1.castShadow = true;
+      pag.add(story1);
+      registerDual(story1, bpEnvelopeMat);
+      addDraftEdge(story1);
+
+      // Arched doorway & flame niches
+      const door = new THREE.Mesh(new THREE.BoxGeometry(1.0, 2.1, 0.45), baseMats.timberDark);
+      door.position.set(0, 2.35, 2.28);
+      pag.add(door);
+
+      // Corbeled brick cornice
+      const cornice1 = new THREE.Mesh(new THREE.CylinderGeometry(2.9, 2.25, 0.85, 6), baseMats.plaster);
+      cornice1.position.y = 6.0;
+      pag.add(cornice1);
+      registerDual(cornice1, bpEnvelopeMat);
+
+      // Upper story with signature Northern Wei inverted-V brackets (人字拱)
+      const story2 = new THREE.Mesh(new THREE.CylinderGeometry(1.78, 1.95, 3.1, 6), baseMats.plaster);
+      story2.position.y = 7.95;
+      story2.castShadow = true;
+      pag.add(story2);
+      registerDual(story2, bpEnvelopeMat);
+      addDraftEdge(story2);
+
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2;
+        const r = 1.92;
+        const vGrp = new THREE.Group();
+        vGrp.position.set(Math.sin(ang) * r, 8.6, Math.cos(ang) * r);
+        vGrp.rotation.y = ang;
+        [-1, 1].forEach(s => {
+          const strut = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.62, 0.14), baseMats.stone);
+          strut.position.x = s * 0.16;
+          strut.rotation.z = s * 0.48;
+          vGrp.add(strut);
+        });
+        pag.add(vGrp);
+      }
+
+      // Hexagonal pyramidal brick roof & lotus-jewel finial
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(2.55, 2.3, 6), baseMats.ridgeTile);
+      roof.position.y = 10.65;
+      roof.castShadow = true;
+      pag.add(roof);
+      registerDual(roof, bpEnvelopeMat);
+
+      const lotus = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.85, 0.45, 10), baseMats.plaster);
+      lotus.position.y = 11.8;
+      pag.add(lotus);
+
+      const jewel = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 12), baseMats.bronze);
+      jewel.position.y = 12.35;
+      pag.add(jewel);
+
+      tagHotspot(pag, 'pagoda');
+      return pag;
+    }
+
+    function buildSutraPillar(scale = 1.0) {
+      const g = new THREE.Group();
+      const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.82, 1.02, 0.72, 8), baseMats.stone);
+      ped.position.y = 0.36;
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.40, 2.5, 8), baseMats.plaster);
+      shaft.position.y = 1.95;
+      shaft.castShadow = true;
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.86, 0.72, 8), baseMats.stone);
+      cap.position.y = 3.55;
+      const top = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 10), baseMats.stone);
+      top.position.y = 4.08;
+      g.add(ped, shaft, cap, top);
+      g.scale.setScalar(scale);
+      return g;
+    }
+
+    /* =====================================================================
+       7. AUTHENTIC ASYMMETRIC PRECINCT CONSTRUCTION
+       ===================================================================== */
+    function buildPrecinct() {
+      // --- 7.1 Lower Main Courtyard (Y = 0.0m, X ∈ [-30, 30], Z ∈ [36, 72]) ---
+      const lowerPaving = new THREE.Mesh(new THREE.BoxGeometry(60, 0.4, 36), baseMats.flagstone);
+      lowerPaving.position.set(0, -0.2, 54);
+      lowerPaving.receiveShadow = true;
+      precinctGroup.add(lowerPaving);
+
+      // West: Tianwang Hall / Mountain Gate (天王殿/山门) at (0, 0, 70)
+      const gate = buildCurvedGableHall({ width: 14.5, depth: 7.8, colH: 4.1, baysX: 3, baysZ: 2, openFront: true });
+      gate.position.set(0, 0, 70);
+      precinctGroup.add(gate);
+
+      // Courtyard perimeter walls flanking gate
+      [-19.5, 19.5].forEach(x => {
+        const w = new THREE.Mesh(new THREE.BoxGeometry(22, 3.6, 0.65), baseMats.plaster);
+        w.position.set(x, 1.8, 71.5);
+        w.castShadow = true;
+        precinctGroup.add(w);
+        registerDual(w, bpEnvelopeMat);
+      });
+
+      // North: Jin Dynasty Manjusri Hall (金代文殊殿, AD 1137) at (-22, 0, 52), facing South (+X)
+      const wenshu = buildCurvedGableHall({
+        width: 28.0, depth: 12.8, colH: 4.9, baysX: 7, baysZ: 4, reduceInteriorCols: true, hotspotId: 'wenshu',
+      });
+      wenshu.position.set(-22, 0, 52);
+      wenshu.rotation.y = Math.PI / 2;
+      precinctGroup.add(wenshu);
+
+      // South: Jialan Hall (伽蓝殿) at (+21, 0, 53), facing North (-X) — authentically smaller!
+      const jialan = buildCurvedGableHall({ width: 18.0, depth: 9.2, colH: 4.0, baysX: 5, baysZ: 2 });
+      jialan.position.set(21, 0, 53);
+      jialan.rotation.y = -Math.PI / 2;
+      precinctGroup.add(jialan);
+
+      // Courtyard Center: Tang Qianfu 4th Year Stone Sutra Pillar (AD 877)
+      const pillarLower = buildSutraPillar(1.05);
+      pillarLower.position.set(0, 0, 52);
+      precinctGroup.add(pillarLower);
+
+      // --- 7.2 Middle Asymmetric Hillside Landing (Y = 3.2m, Z ∈ [24, 34]) ---
+      const midSlab = new THREE.Mesh(new THREE.BoxGeometry(48, 3.8, 12), baseMats.stone);
+      midSlab.position.set(0, TERRACE.midY - 1.9, 29);
+      midSlab.castShadow = true; midSlab.receiveShadow = true;
+      precinctGroup.add(midSlab);
+      registerDual(midSlab, bpEnvelopeMat);
+
+      // Wide stone steps from Lower Courtyard (Y = 0) -> Middle Landing (Y = 3.2m)
+      for (let i = 0; i < 12; i++) {
+        const s = new THREE.Mesh(new THREE.BoxGeometry(7.2, TERRACE.midY / 12, 0.36), baseMats.stone);
+        s.position.set(0, (i + 0.5) * (TERRACE.midY / 12), 34.8 + (12 - i) * 0.36);
+        s.castShadow = true; s.receiveShadow = true;
+        precinctGroup.add(s);
+      }
+
+      // Asymmetric South-flank Hall (关帝殿/配院) tucked on south side (18, 3.2, 29)
+      const southWing = buildCurvedGableHall({ width: 11.0, depth: 6.4, colH: 3.4, baysX: 3, baysZ: 2 });
+      southWing.position.set(18, TERRACE.midY, 29);
+      southWing.rotation.y = -Math.PI / 2;
+      precinctGroup.add(southWing);
+
+      // --- 7.3 Upper High Terrace — East Hall Terrace (Y = 9.0m, X ∈ [-24, 24], Z ∈ [-14, 18]) ---
+      const upperTerrace = new THREE.Mesh(new THREE.BoxGeometry(48, 9.6, 32), baseMats.stone);
+      upperTerrace.position.set(0, TERRACE.upperY - 4.8, 2);
+      upperTerrace.castShadow = true; upperTerrace.receiveShadow = true;
+      precinctGroup.add(upperTerrace);
+      registerDual(upperTerrace, bpEnvelopeMat);
+      addDraftEdge(upperTerrace);
+
+      // Low blue-brick parapet walls along front edge (Z = 17.7)
+      [-14.2, 14.2].forEach(x => {
+        const para = new THREE.Mesh(new THREE.BoxGeometry(19.6, 0.78, 0.5), baseMats.stone);
+        para.position.set(x, TERRACE.upperY + 0.39, 17.75);
+        para.castShadow = true;
+        precinctGroup.add(para);
+      });
+
+      // Arched Brick Cave Dwellings (砖砌窑洞) cleanly recessed into front retaining wall (Z = 18.05)
+      [-18, -12, -7.2, 7.2, 12, 18].forEach(kx => {
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(3.5, 4.0, 0.65), baseMats.stone);
+        frame.position.set(kx, TERRACE.midY + 2.0, 18.08);
+        precinctGroup.add(frame);
+
+        const arch = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.22, 1.22, 0.72, 14, 1, false, 0, Math.PI),
+          new THREE.MeshStandardMaterial({ color: 0x161412, roughness: 0.96 })
+        );
+        arch.rotation.set(0, Math.PI / 2, Math.PI / 2);
+        arch.position.set(kx, TERRACE.midY + 2.1, 18.14);
+        precinctGroup.add(arch);
+
+        const rect = new THREE.Mesh(
+          new THREE.BoxGeometry(2.44, 2.1, 0.70),
+          new THREE.MeshStandardMaterial({ color: 0x161412, roughness: 0.96 })
+        );
+        rect.position.set(kx, TERRACE.midY + 1.05, 18.14);
+        precinctGroup.add(rect);
+      });
+
+      // Steep Central Stone Staircase (中央踏道) climbing from Y=3.2m to Y=9.0m (Z=24.5 -> 18.0)
+      const climbH = TERRACE.upperY - TERRACE.midY; // 5.8m
+      const steps = 24;
+      const stepH = climbH / steps;
+      const stepD = 6.5 / steps;
+      for (let i = 0; i < steps; i++) {
+        const s = new THREE.Mesh(new THREE.BoxGeometry(5.6, stepH, stepD + 0.04), baseMats.stone);
+        s.position.set(0, TERRACE.midY + (i + 0.5) * stepH, 18.0 + (steps - i) * stepD);
+        s.castShadow = true; s.receiveShadow = true;
+        precinctGroup.add(s);
+      }
+      // Low brick cheek walls flanking steep staircase
+      [-3.05, 3.05].forEach(x => {
+        const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.4, 8.8), baseMats.stone);
+        cheek.position.set(x, TERRACE.midY + climbH / 2 + 0.2, 21.25);
+        cheek.rotation.x = Math.atan2(climbH, 6.5);
+        cheek.castShadow = true;
+        precinctGroup.add(cheek);
+      });
+
+      // Tang Dazhong 11th Year Stone Sutra Pillar (AD 857) in front of East Hall
+      const pillarUpper = buildSutraPillar(1.08);
+      pillarUpper.position.set(0, TERRACE.upperY, 13.8);
+      precinctGroup.add(pillarUpper);
+
+      // Northern Wei Zushi Pagoda on Southeast mountain slope (27, 10.2, -5)
+      const zushi = buildNorthernWeiZushiPagoda();
+      zushi.position.set(27, TERRACE.zushiY, -5);
+      precinctGroup.add(zushi);
+
+      // North Flank (X = -26, Z = -2): Asymmetric recessed secondary monk courtyard wall
+      const northWall = new THREE.Mesh(new THREE.BoxGeometry(0.6, 3.2, 16), baseMats.plaster);
+      northWall.position.set(-26, TERRACE.upperY + 1.0, -2);
+      precinctGroup.add(northWall);
+      registerDual(northWall, bpEnvelopeMat);
+    }
+
+    /* =====================================================================
+       8. EAST HALL (东大殿) — 6 LAYERS WITH MATHEMATICAL ANTI-CLIPPING
+       ===================================================================== */
+    let lanternLights = [];
+
+    function buildEastHall() {
+      // --- LAYER 0: 台基 (Plinth & Stonework, local Y = 0..1.0m) ---
+      const gPlat = tierGroups.platform;
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(36.2, 2.2, 20.6), baseMats.stone);
+      plinth.position.set(0, EH.plinthH - 1.1, 0);
+      plinth.castShadow = true; plinth.receiveShadow = true;
+      gPlat.add(plinth);
+      registerDual(plinth, bpEnvelopeMat, 'platform');
+      addDraftEdge(plinth);
+
+      for (let i = 0; i < 3; i++) {
+        const s = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.33, 0.45), baseMats.stone);
+        s.position.set(0, 0.165 + i * 0.33, 10.3 + (2 - i) * 0.45);
+        s.castShadow = true;
+        gPlat.add(s);
+        registerDual(s, bpEnvelopeMat, 'platform');
+      }
+
+      // U-shaped interior Buddhist altar (凹字形佛坛) & restrained Tang sculptural silhouettes
+      const altar = new THREE.Mesh(new THREE.BoxGeometry(19.2, 1.15, 6.2), baseMats.stone);
+      altar.position.set(0, EH.plinthH + 0.575, -1.9);
+      altar.receiveShadow = true;
+      gPlat.add(altar);
+      registerDual(altar, bpEnvelopeMat, 'platform');
+
+      [-5.6, -2.8, 0, 2.8, 5.6].forEach((x, idx) => {
+        const s = idx === 2 ? 1.22 : 0.96;
+        const fig = new THREE.Group();
+        fig.position.set(x, EH.plinthH + 1.15, -2.0);
+        const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.62 * s, 0.82 * s, 0.42 * s, 10), baseMats.altarClay);
+        ped.position.y = 0.21 * s;
+        const body = new THREE.Mesh(new THREE.ConeGeometry(0.68 * s, 1.6 * s, 12), baseMats.altarClay);
+        body.position.y = 1.12 * s;
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.30 * s, 12, 12), baseMats.altarClay);
+        head.position.y = 2.12 * s;
+        const halo = new THREE.Mesh(new THREE.RingGeometry(0.52 * s, 0.68 * s, 18), baseMats.bronze);
+        halo.position.set(0, 2.1 * s, -0.32 * s);
+        fig.add(ped, body, head, halo);
+        gPlat.add(fig);
+      });
+
+      [-2.2, 2.2].forEach(x => {
+        const pl = new THREE.PointLight(0xffb45c, 22, 18, 1.6);
+        pl.position.set(x, EH.plinthH + 2.6, 2.4);
+        gPlat.add(pl);
+        lanternLights.push(pl);
+      });
+
+      // --- LAYER 1: 金箱斗底槽柱网与门墙 (36 Columns, Direct 阑额 NO 普拍枋) ---
+      const gCol = tierGroups.columns;
+      const baseY = EH.plinthH;
+
+      const addCol = (x, z, isOuter) => {
+        const rise = isOuter ? colRise(x, z) : colRise(x, z) * 0.5;
+        const h = EH.colH + rise;
+        const cBase = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.52, 0.22, 12), baseMats.stone);
+        cBase.position.set(x, baseY + 0.11, z);
+        gCol.add(cBase);
+        registerDual(cBase, bpEnvelopeMat, 'columns');
+
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(EH.colTopR, EH.colBaseR, h, 14), baseMats.timberRed);
+        col.position.set(x, baseY + 0.22 + h / 2, z);
+        if (isOuter) {
+          col.rotation.z = x > 0 ? 0.012 : x < 0 ? -0.012 : 0;
+          col.rotation.x = z > 0 ? -0.012 : z < 0 ? 0.012 : 0;
+        }
+        col.castShadow = true; col.receiveShadow = true;
+        gCol.add(col);
+        registerDual(col, bpTimberColMat, 'columns');
+        tagHotspot(col, 'columns');
+      };
+
+      EH.colX.forEach(x => { addCol(x, EH.colZ[0], true); addCol(x, EH.colZ[4], true); });
+      for (let zi = 1; zi <= 3; zi++) { addCol(EH.colX[0], EH.colZ[zi], true); addCol(EH.colX[7], EH.colZ[zi], true); }
+      for (let xi = 1; xi <= 6; xi++) { addCol(EH.colX[xi], EH.colZ[1], false); addCol(EH.colX[xi], EH.colZ[3], false); }
+      addCol(EH.colX[1], EH.colZ[2], false);
+      addCol(EH.colX[6], EH.colZ[2], false);
+
+      // 阑额 (Architraves) directly on column tops — NO 普拍枋!
+      const laneY = baseY + EH.colH + 0.14;
+      [EH.colZ[0], EH.colZ[4]].forEach(z => {
+        const l = new THREE.Mesh(new THREE.BoxGeometry(33.5, 0.42, 0.34), baseMats.timberRed);
+        l.position.set(0, laneY, z);
+        l.castShadow = true;
+        gCol.add(l);
+        registerDual(l, bpTimberColMat, 'columns');
+      });
+      [-16.45, 16.45].forEach(x => {
+        const l = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.42, 18.2), baseMats.timberRed);
+        l.position.set(x, laneY, 0);
+        gCol.add(l);
+        registerDual(l, bpTimberColMat, 'columns');
+      });
+
+      // Plaster side & rear walls
+      const wallH = EH.colH + 0.16;
+      const rWall = new THREE.Mesh(new THREE.BoxGeometry(32.8, wallH, 0.46), baseMats.plaster);
+      rWall.position.set(0, baseY + wallH / 2, EH.colZ[0]);
+      rWall.castShadow = true; rWall.receiveShadow = true;
+      gCol.add(rWall);
+      registerDual(rWall, bpEnvelopeMat, 'columns');
+      addDraftEdge(rWall);
+
+      [-16.45, 16.45].forEach(x => {
+        const sw = new THREE.Mesh(new THREE.BoxGeometry(0.46, wallH, 17.4), baseMats.plaster);
+        sw.position.set(x, baseY + wallH / 2, 0);
+        sw.castShadow = true; sw.receiveShadow = true;
+        gCol.add(sw);
+        registerDual(sw, bpEnvelopeMat, 'columns');
+        addDraftEdge(sw);
+      });
+
+      // End bays (尽间) with 直棂窗 vertical mullion windows
+      [(-16.45 - 12.15) / 2, (12.15 + 16.45) / 2].forEach(cx => {
+        const wg = new THREE.Group();
+        const w = new THREE.Mesh(new THREE.BoxGeometry(3.85, wallH, 0.42), baseMats.plaster);
+        w.position.set(cx, baseY + wallH / 2, EH.colZ[4] - 0.12);
+        wg.add(w);
+        registerDual(w, bpEnvelopeMat, 'columns');
+
+        const winY = baseY + 2.45;
+        const back = new THREE.Mesh(new THREE.BoxGeometry(1.95, 2.25, 0.46), new THREE.MeshStandardMaterial({ color: 0x1b1613, roughness: 0.9 }));
+        back.position.set(cx, winY, EH.colZ[4] - 0.12);
+        wg.add(back);
+        for (let i = -4; i <= 4; i++) {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.25, 0.12), baseMats.timberRed);
+          m.position.set(cx + i * 0.20, winY, EH.colZ[4] + 0.14);
+          wg.add(m);
+          registerDual(m, bpTimberColMat, 'columns');
+        }
+        tagHotspot(wg, 'doors');
+        gCol.add(wg);
+      });
+
+      // Central 5 bays: Tang board doors (板门), central 明间 slightly ajar
+      for (let i = 1; i <= 5; i++) {
+        const cx = (EH.colX[i] + EH.colX[i + 1]) / 2;
+        const bw = EH.colX[i + 1] - EH.colX[i];
+        const dg = new THREE.Group();
+        const dz = EH.colZ[4] - 0.16;
+
+        const tr = new THREE.Mesh(new THREE.BoxGeometry(bw - 0.48, 1.32, 0.36), baseMats.plaster);
+        tr.position.set(cx, baseY + wallH - 0.66, dz);
+        dg.add(tr);
+        registerDual(tr, bpEnvelopeMat, 'columns');
+
+        const leafW = (bw - 1.15) / 2;
+        const leafH = 3.55;
+        const makeLeaf = (isLeft, angle = 0) => {
+          const piv = new THREE.Group();
+          piv.position.set(isLeft ? cx - leafW : cx + leafW, baseY + 0.24, dz + 0.04);
+          piv.rotation.y = angle;
+          const m = new THREE.Mesh(new THREE.BoxGeometry(leafW - 0.04, leafH, 0.14), baseMats.timberDark);
+          m.position.set(isLeft ? leafW / 2 : -leafW / 2, leafH / 2, 0);
+          m.castShadow = true;
+          piv.add(m);
+          registerDual(m, bpTimberColMat, 'columns');
+          for (let r = 0; r < 5; r++) {
+            for (let c = 0; c < 3; c++) {
+              const stud = new THREE.Mesh(new THREE.SphereGeometry(0.032, 7, 7), baseMats.bronze);
+              stud.position.set((isLeft ? leafW / 2 : -leafW / 2) + (c - 1) * (leafW * 0.28), 0.6 + r * 0.62, 0.08);
+              piv.add(stud);
+            }
+          }
+          dg.add(piv);
+        };
+        makeLeaf(true, 0);
+        makeLeaf(false, i === 3 ? -0.62 : 0);
+        tagHotspot(dg, 'doors');
+        gCol.add(dg);
+      }
+
+      const plaque = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.82, 0.14), baseMats.plaque);
+      plaque.position.set(0, baseY + wallH - 0.28, EH.colZ[4] + 0.28);
+      plaque.rotation.x = 0.14;
+      gCol.add(plaque);
+
+      // --- LAYER 2: 铺作层 (Monumental 7-Puzuo Dougong, 1 Intercolumnar per Bay) ---
+      const gDg = tierGroups.dougong;
+      const dgBaseY = baseY + EH.colH + 0.22;
+
+      const createCluster = (isCorner = false, isInter = false) => {
+        const grp = new THREE.Group();
+        const sc = isInter ? 0.78 : 1.0;
+
+        const addB = (geo, x, y, z, rx = 0) => {
+          const m = new THREE.Mesh(geo, baseMats.timberRed);
+          m.position.set(x, y, z);
+          if (rx) m.rotation.x = rx;
+          m.castShadow = true;
+          grp.add(m);
+          registerDual(m, bpTimberColMat, 'dougong');
+          return m;
+        };
+
+        const ludou = addB(new THREE.CylinderGeometry(0.45 * sc, 0.33 * sc, 0.34 * sc, 4), 0, 0.17 * sc, 0);
+        ludou.rotation.y = Math.PI / 4;
+        addB(new THREE.BoxGeometry(1.4 * sc, 0.26 * sc, 0.26 * sc), 0, 0.46 * sc, 0);
+
+        const tiers = isInter ? 1 : 2;
+        for (let t = 0; t < tiers; t++) {
+          const reach = (1.35 + t * 0.70) * sc;
+          const y = (0.46 + t * 0.42) * sc;
+          addB(new THREE.BoxGeometry(0.28 * sc, 0.26 * sc, reach), 0, y, reach * 0.34);
+          addB(new THREE.BoxGeometry((1.6 + t * 0.3) * sc, 0.24 * sc, 0.24 * sc), 0, y + 0.30 * sc, reach * 0.56);
+          addB(new THREE.BoxGeometry(0.30 * sc, 0.20 * sc, 0.30 * sc), 0, y + 0.18 * sc, reach * 0.72);
+        }
+
+        if (!isInter) {
+          for (let a = 0; a < 2; a++) {
+            addB(new THREE.BoxGeometry(0.24, 0.26, 2.7 + a * 0.46), 0, 1.15 + a * 0.34, 1.02 + a * 0.22, 0.25);
+          }
+        }
+        addB(new THREE.BoxGeometry(1.9 * sc, 0.26 * sc, 0.24 * sc), 0, (isInter ? 1.12 : 1.72) * sc, (isInter ? 1.0 : 2.05) * sc);
+
+        if (isCorner) { grp.rotation.y = Math.PI / 4; grp.scale.set(1.1, 1.05, 1.16); }
+        return grp;
+      };
+
+      EH.colX.forEach((x, idx) => {
+        const isCorner = idx === 0 || idx === 7;
+        const r = colRise(x, EH.colZ[4]);
+        const bf = createCluster(isCorner, false);
+        bf.position.set(x, dgBaseY + r, EH.colZ[4]);
+        if (isCorner) bf.rotation.y = idx === 0 ? -Math.PI / 4 : Math.PI / 4;
+        gDg.add(bf); tagHotspot(bf, 'dougong');
+
+        const bb = createCluster(isCorner, false);
+        bb.position.set(x, dgBaseY + r, EH.colZ[0]);
+        bb.rotation.y = isCorner ? (idx === 0 ? -3 * Math.PI / 4 : 3 * Math.PI / 4) : Math.PI;
+        gDg.add(bb); tagHotspot(bb, 'dougong');
+      });
+
+      for (let zi = 1; zi <= 3; zi++) {
+        [-16.45, 16.45].forEach(x => {
+          const b = createCluster(false, false);
+          b.position.set(x, dgBaseY + colRise(x, EH.colZ[zi]), EH.colZ[zi]);
+          b.rotation.y = x > 0 ? Math.PI / 2 : -Math.PI / 2;
+          gDg.add(b); tagHotspot(b, 'dougong');
+        });
+      }
+
+      // Strictly ONE intercolumnar bracket (补间铺作) per bay
+      for (let i = 0; i < EH.colX.length - 1; i++) {
+        const mx = (EH.colX[i] + EH.colX[i + 1]) / 2;
+        const bf = createCluster(false, true);
+        bf.position.set(mx, dgBaseY + 0.14, EH.colZ[4]);
+        gDg.add(bf);
+        const bb = createCluster(false, true);
+        bb.position.set(mx, dgBaseY + 0.14, EH.colZ[0]);
+        bb.rotation.y = Math.PI;
+        gDg.add(bb);
+      }
+
+      // --- LAYER 3: 明栿与平暗天花 (Crescent Ming'fu & Ping'an Coffered Ceiling) ---
+      const gMf = tierGroups.mingfu;
+      const mfY = baseY + EH.colH + 2.05;
+
+      for (let xi = 1; xi <= 6; xi++) {
+        const x = EH.colX[xi];
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.58, 17.6), baseMats.timberRed);
+        beam.position.set(x, mfY, 0);
+        beam.castShadow = true;
+        gMf.add(beam);
+        registerDual(beam, bpTimberMingfuMat, 'mingfu');
+        tagHotspot(beam, 'truss');
+      }
+
+      // Ping'an coffered ceiling grid (front half peelable in Cutaway)
+      for (let x = -12.0; x <= 12.0; x += 1.6) {
+        const rib = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.12, 9.0), baseMats.timberPine);
+        rib.position.set(x, mfY + 0.36, 0);
+        gMf.add(rib);
+        registerDual(rib, bpTimberMingfuMat, 'mingfu');
+        if (x > -4) peelableCeilingMeshes.push(rib);
+      }
+      const frontCeil = new THREE.Mesh(new THREE.BoxGeometry(24.6, 0.08, 4.5), baseMats.timberPine);
+      frontCeil.position.set(0, mfY + 0.44, 2.25);
+      gMf.add(frontCeil);
+      registerDual(frontCeil, bpEnvelopeMat, 'mingfu');
+      peelableCeilingMeshes.push(frontCeil);
+
+      const rearCeil = new THREE.Mesh(new THREE.BoxGeometry(24.6, 0.08, 4.5), baseMats.timberPine);
+      rearCeil.position.set(0, mfY + 0.44, -2.25);
+      gMf.add(rearCeil);
+      registerDual(rearCeil, bpEnvelopeMat, 'mingfu');
+
+      // --- LAYER 4: 草栿隐蔽屋架 (Hidden Pale-Pine Truss — MATHEMATICALLY CLAMPED TO roofY - 0.35!) ---
+      const gCf = tierGroups.caofu;
+      const cfBaseY = mfY + 0.72; // 8.77 local Y
+
+      for (let xi = 1; xi <= 6; xi++) {
+        const x = EH.colX[xi];
+        const maxRidgeY = eastHallRoofY(x, 0) - 0.42;
+        const midZ = 3.0;
+        const maxMidY = eastHallRoofY(x, midZ) - 0.42;
+
+        // Massive rough-hewn 草栿 tie beam
+        const caofu = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.62, 11.4), baseMats.timberPine);
+        caofu.position.set(x, cfBaseY, 0);
+        gCf.add(caofu);
+        registerDual(caofu, bpTimberCaofuMat, 'caofu');
+
+        // Upper collar beam (平梁)
+        const pingY = Math.min(cfBaseY + 2.0, maxMidY - 0.3);
+        const ping = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.42, midZ * 2), baseMats.timberPine);
+        ping.position.set(x, pingY, 0);
+        gCf.add(ping);
+        registerDual(ping, bpTimberCaofuMat, 'caofu');
+
+        // Queen posts (蜀柱)
+        const postH = Math.max(0.5, pingY - cfBaseY);
+        [-midZ + 0.2, midZ - 0.2].forEach(z => {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.30, postH, 0.30), baseMats.timberPine);
+          post.position.set(x, cfBaseY + postH / 2, z);
+          gCf.add(post);
+          registerDual(post, bpTimberCaofuMat, 'caofu');
+        });
+
+        // Signature Tang A-frame 叉手 (diagonal ridge braces) clamped strictly under ridge!
+        const apexY = maxRidgeY - 0.18;
+        const braceH = Math.max(0.4, apexY - pingY);
+        const braceLen = Math.hypot(midZ * 0.82, braceH);
+        const braceAng = Math.atan2(midZ * 0.82, braceH);
+        [-1, 1].forEach(s => {
+          const brace = new THREE.Mesh(new THREE.BoxGeometry(0.22, braceLen, 0.24), baseMats.timberPine);
+          brace.position.set(x, pingY + braceH / 2, s * midZ * 0.41);
+          brace.rotation.x = -s * braceAng;
+          gCf.add(brace);
+          registerDual(brace, bpTimberCaofuMat, 'caofu');
+        });
+
+        // 托脚 (purlin struts)
+        [-1, 1].forEach(s => {
+          const strut = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.22, 2.4), baseMats.timberPine);
+          strut.position.set(x, cfBaseY + 0.95, s * 4.2);
+          strut.rotation.x = s * 0.48;
+          gCf.add(strut);
+          registerDual(strut, bpTimberCaofuMat, 'caofu');
+        });
+      }
+
+      // Horizontal purlins (槫) strictly under roofY(0, z) - 0.38
+      [
+        { z: 0, w: 17.0 },
+        { z: 3.0, w: 24.0 },
+        { z: -3.0, w: 24.0 },
+        { z: 6.0, w: 29.0 },
+        { z: -6.0, w: 29.0 },
+      ].forEach(p => {
+        const py = eastHallRoofY(0, p.z) - 0.40;
+        const m = new THREE.Mesh(new THREE.BoxGeometry(p.w, 0.30, 0.30), baseMats.timberPine);
+        m.position.set(0, py, p.z);
+        gCf.add(m);
+        registerDual(m, bpTimberCaofuMat, 'caofu');
+      });
+      tagHotspot(gCf, 'truss');
+
+      // --- LAYER 5: 唐代单檐庑殿顶与鸱尾 (Analytic Concave Hip Roof) ---
+      const gRf = tierGroups.roof;
+      const segX = 48, segZ = 14;
+
+      const makeSlope = (isFront) => {
+        const geo = new THREE.PlaneGeometry(EH.roofHalfW * 2, EH.roofHalfD, segX, segZ);
+        geo.rotateX(-Math.PI / 2);
+        const pos = geo.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i);
+          const z = isFront ? (pos.getZ(i) + EH.roofHalfD / 2) : (pos.getZ(i) - EH.roofHalfD / 2);
+          pos.setZ(i, z);
+          pos.setY(i, eastHallRoofY(x, z));
+        }
+        pos.needsUpdate = true;
+        geo.computeVertexNormals();
+        geo.computeBoundingSphere();
+        const mesh = new THREE.Mesh(geo, baseMats.roofTile);
+        mesh.castShadow = true; mesh.receiveShadow = true;
+        gRf.add(mesh);
+        registerDual(mesh, bpEnvelopeMat, 'roof');
+        addDraftEdge(mesh, 0x8cc2f0);
+        if (isFront) peelableRoofMeshes.push(mesh);
+      };
+      makeSlope(true);
+      makeSlope(false);
+
+      // InstancedMesh cylindrical tile ridges (筒瓦瓦垄)
+      const ribCount = 66;
+      const ribGeo = new THREE.CylinderGeometry(0.10, 0.10, 1.0, 6);
+      ribGeo.rotateX(Math.PI / 2);
+      const frontRibs = new THREE.InstancedMesh(ribGeo, baseMats.roofTile, ribCount * 6);
+      const backRibs = new THREE.InstancedMesh(ribGeo, baseMats.roofTile, ribCount * 6);
+      const dummy = new THREE.Object3D();
+      let iF = 0, iB = 0;
+
+      for (let i = 0; i < ribCount; i++) {
+        const x = -EH.roofHalfW + 0.4 + (i / (ribCount - 1)) * (EH.roofHalfW * 2 - 0.8);
+        for (let s = 0; s < 6; s++) {
+          const z0 = (s / 6) * EH.roofHalfD;
+          const z1 = ((s + 1) / 6) * EH.roofHalfD;
+          const y0 = eastHallRoofY(x, z0) + 0.08;
+          const y1 = eastHallRoofY(x, z1) + 0.08;
+          dummy.position.set(x, (y0 + y1) / 2, (z0 + z1) / 2);
+          dummy.scale.set(1, 1, Math.hypot(z1 - z0, y1 - y0));
+          dummy.rotation.set(Math.atan2(y0 - y1, z1 - z0), 0, 0);
+          dummy.updateMatrix();
+          frontRibs.setMatrixAt(iF++, dummy.matrix);
+
+          dummy.position.set(x, (y0 + y1) / 2, -(z0 + z1) / 2);
+          dummy.rotation.set(-Math.atan2(y0 - y1, z1 - z0), 0, 0);
+          dummy.updateMatrix();
+          backRibs.setMatrixAt(iB++, dummy.matrix);
+        }
+      }
+      gRf.add(frontRibs, backRibs);
+      registerDual(frontRibs, bpEnvelopeMat, 'roof');
+      registerDual(backRibs, bpEnvelopeMat, 'roof');
+      peelableRoofMeshes.push(frontRibs);
+
+      // InstancedMesh eave rafters (檐椽)
+      const rafterGeo = new THREE.BoxGeometry(0.15, 0.15, 3.0);
+      const rafterCount = 60;
+      const rafters = new THREE.InstancedMesh(rafterGeo, baseMats.timberRed, rafterCount * 2);
+      let ri = 0;
+      for (let i = 0; i < rafterCount; i++) {
+        const x = -EH.roofHalfW + 0.8 + (i / (rafterCount - 1)) * (EH.roofHalfW * 2 - 1.6);
+        dummy.position.set(x, EH.eaveY + 0.12, EH.roofHalfD - 1.35);
+        dummy.rotation.set(0.30, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        rafters.setMatrixAt(ri++, dummy.matrix);
+
+        dummy.position.set(x, EH.eaveY + 0.12, -(EH.roofHalfD - 1.35));
+        dummy.rotation.set(-0.30, 0, 0);
+        dummy.updateMatrix();
+        rafters.setMatrixAt(ri++, dummy.matrix);
+      }
+      gRf.add(rafters);
+      registerDual(rafters, bpTimberColMat, 'roof');
+      peelableRoofMeshes.push(rafters);
+
+      // Main ridge (正脊), 4 hip ridges (垂脊) & sculpted Tang Chiwei (唐式鸱尾)
+      const mainRidge = new THREE.Mesh(new THREE.BoxGeometry(EH.ridgeHalfW * 2 + 0.6, 0.88, 0.68), baseMats.ridgeTile);
+      mainRidge.position.set(0, EH.ridgeY + 0.4, 0);
+      mainRidge.castShadow = true;
+      gRf.add(mainRidge);
+      registerDual(mainRidge, bpEnvelopeMat, 'roof');
+
+      [[-EH.roofHalfW, EH.roofHalfD], [EH.roofHalfW, EH.roofHalfD], [-EH.roofHalfW, -EH.roofHalfD], [EH.roofHalfW, -EH.roofHalfD]].forEach(([cx, cz]) => {
+        const sx = cx < 0 ? -EH.ridgeHalfW : EH.ridgeHalfW;
+        const pts = [];
+        for (let t = 0; t <= 12; t++) {
+          const k = t / 12;
+          const x = THREE.MathUtils.lerp(sx, cx, k);
+          const z = THREE.MathUtils.lerp(0, cz, k);
+          pts.push(new THREE.Vector3(x, eastHallRoofY(x, z) + 0.26, z));
+        }
+        const tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 14, 0.24, 6, false), baseMats.ridgeTile);
+        gRf.add(tube);
+        registerDual(tube, bpEnvelopeMat, 'roof');
+        if (cz > 0) peelableRoofMeshes.push(tube);
+      });
+
+      const cwShape = new THREE.Shape();
+      cwShape.moveTo(0, 0);
+      cwShape.lineTo(0.82, 0);
+      cwShape.quadraticCurveTo(1.16, 1.15, 0.62, 2.25);
+      cwShape.quadraticCurveTo(0.28, 2.7, -0.34, 2.45);
+      cwShape.quadraticCurveTo(0.14, 1.75, 0.08, 0.85);
+      cwShape.lineTo(0, 0);
+      const cwGeo = new THREE.ExtrudeGeometry(cwShape, { depth: 0.42, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.05 });
+      cwGeo.center();
+
+      [-1, 1].forEach(dir => {
+        const cw = new THREE.Mesh(cwGeo, baseMats.ridgeTile);
+        cw.position.set(dir * (EH.ridgeHalfW + 0.1), EH.ridgeY + 1.68, 0);
+        if (dir < 0) cw.rotation.y = Math.PI;
+        cw.castShadow = true;
+        gRf.add(cw);
+        registerDual(cw, bpEnvelopeMat, 'roof');
+      });
+
+      tagHotspot(gRf, 'roof');
+    }
+
+    /* =====================================================================
+       9. ENVIRONMENT, TERRAIN MESH & 5 MICRO-ANIMATIONS
+       ===================================================================== */
+    const mistPlanes = [];
+    const pineCanopies = [];
+    let dustPoints, incensePoints, skyUniforms;
+
+    function buildEnvironment() {
+      const skyGeo = new THREE.SphereGeometry(320, 32, 18);
+      skyUniforms = {
+        topColor: { value: new THREE.Color(0x4f78a8) },
+        horizonColor: { value: new THREE.Color(0xd6dfe6) },
+      };
+      const skyMat = new THREE.ShaderMaterial({
+        uniforms: skyUniforms,
+        vertexShader: `varying vec3 vW; void main(){ vec4 wp = modelMatrix * vec4(position,1.0); vW = wp.xyz; gl_Position = projectionMatrix * viewMatrix * wp; }`,
+        fragmentShader: `uniform vec3 topColor; uniform vec3 horizonColor; varying vec3 vW; void main(){ float h = normalize(vW).y; gl_FragColor = vec4(mix(horizonColor, topColor, pow(max(h,0.0), 0.55)), 1.0); }`,
+        side: THREE.BackSide,
+      });
+      scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+      // Analytic Terrain Mesh using getTerrainHeight(x, z)
+      const tGeo = new THREE.PlaneGeometry(360, 320, 96, 86);
+      tGeo.rotateX(-Math.PI / 2);
+      const tp = tGeo.attributes.position;
+      for (let i = 0; i < tp.count; i++) {
+        const x = tp.getX(i);
+        const z = tp.getZ(i) + 20;
+        tp.setZ(i, z);
+        tp.setY(i, getTerrainHeight(x, z));
+      }
+      tGeo.computeVertexNormals();
+      const terrain = new THREE.Mesh(tGeo, baseMats.terrain);
+      terrain.receiveShadow = true;
+      scene.add(terrain);
+
+      // Ancient Pines & Cypresses strictly grounded at getTerrainHeight(x, z) - 0.2
+      const pineCoords = [
+        [-14, 64], [15, 63], [-15, 30], [-20, 28],
+        [-21, 14], [21, 14], [24, -12], [33, -2],
+        [-29, -8], [-28, 6], [30, 12], [-34, 42], [32, 40],
+      ];
+      pineCoords.forEach(([px, pz], i) => {
+        const py = getTerrainHeight(px, pz) - 0.2;
+        const pine = new THREE.Group();
+        pine.position.set(px, py, pz);
+        const curve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0, 0, 0),
+          new THREE.Vector3(i % 2 ? 0.45 : -0.45, 2.8, 0.25),
+          new THREE.Vector3(i % 2 ? -0.25 : 0.65, 5.8, -0.25),
+        ]);
+        const trunk = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.28, 8, false), baseMats.pineBark);
+        trunk.castShadow = true;
+        pine.add(trunk);
+
+        const canopy = new THREE.Group();
+        canopy.position.set(0, 5.4, 0);
+        for (let c = 0; c < 4; c++) {
+          const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.4 + (c % 2) * 0.6, 1.9 + (c % 2) * 0.6, 0.78, 10), baseMats.pineLeaf);
+          disc.position.set((c - 1.5) * 0.8, c * 0.65, (c % 2 - 0.5) * 0.9);
+          disc.castShadow = true;
+          canopy.add(disc);
+        }
+        pine.add(canopy);
+        pineCanopies.push(canopy);
+        scene.add(pine);
+      });
+
+      // 1) Drifting Wutai mountain mist
+      const mistMat = new THREE.MeshBasicMaterial({ color: 0xe6ecf0, transparent: true, opacity: 0.13, depthWrite: false, side: THREE.DoubleSide });
+      for (let i = 0; i < 6; i++) {
+        const pl = new THREE.Mesh(new THREE.PlaneGeometry(70, 13), mistMat);
+        pl.position.set(-38 + i * 16, 19 + (i % 3) * 4.5, -36 - (i % 2) * 18);
+        pl.userData.baseX = pl.position.x;
+        pl.userData.speed = 0.22 + (i % 3) * 0.09;
+        mistPlanes.push(pl);
+        scene.add(pl);
+      }
+
+      // 2) Sunlit dust motes near East Hall eaves
+      const dGeo = new THREE.BufferGeometry();
+      const dPos = new Float32Array(220 * 3);
+      for (let i = 0; i < 220; i++) {
+        dPos[i * 3] = (Math.random() - 0.5) * 36;
+        dPos[i * 3 + 1] = TERRACE.upperY + 1.5 + Math.random() * 9.5;
+        dPos[i * 3 + 2] = 6 + Math.random() * 12;
+      }
+      dGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
+      dustPoints = new THREE.Points(dGeo, new THREE.PointsMaterial({ color: 0xfff0d4, size: 0.13, transparent: true, opacity: 0.52 }));
+      scene.add(dustPoints);
+
+      // 3) Rising wisps of incense smoke beside East Hall sutra pillar
+      const iGeo = new THREE.BufferGeometry();
+      const iPos = new Float32Array(44 * 3);
+      for (let i = 0; i < 44; i++) {
+        iPos[i * 3] = (Math.random() - 0.5) * 0.35;
+        iPos[i * 3 + 1] = TERRACE.upperY + 1.2 + (i / 44) * 4.2;
+        iPos[i * 3 + 2] = 13.8 + (Math.random() - 0.5) * 0.35;
+      }
+      iGeo.setAttribute('position', new THREE.BufferAttribute(iPos, 3));
+      incensePoints = new THREE.Points(iGeo, new THREE.PointsMaterial({ color: 0xebe6dc, size: 0.25, transparent: true, opacity: 0.28 }));
+      scene.add(incensePoints);
+    }
+
+    /* =====================================================================
+       10. DYNAMIC CRISP SHADOWS & 3 TIME-OF-DAY LIGHTING
+       ===================================================================== */
+    const sunLight = new THREE.DirectionalLight(0xfff4df, 2.5);
+    sunLight.position.set(34, 48, 40);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.set(4096, 4096);
+    sunLight.shadow.camera.near = 5;
+    sunLight.shadow.camera.far = 210;
+    sunLight.shadow.bias = -0.0004;
+    sunLight.shadow.normalBias = 0.035;
+    scene.add(sunLight);
+    scene.add(sunLight.target);
+
+    const hemiLight = new THREE.HemisphereLight(0xd9e4f0, 0x625a4c, 0.85);
+    scene.add(hemiLight);
+
+    const TIME_PRESETS = {
+      dawn: { top: 0x445878, horizon: 0xe6b89c, fog: 0xd9bfb2, sunColor: 0xffcfa0, sunIntensity: 2.0, sunPos: [52, 22, 32], hemiIntensity: 0.68, lanternMult: 1.4 },
+      noon: { top: 0x4f78a8, horizon: 0xd6dfe6, fog: 0xcbd3da, sunColor: 0xfff5e4, sunIntensity: 2.5, sunPos: [34, 52, 40], hemiIntensity: 0.86, lanternMult: 0.7 },
+      dusk: { top: 0x1b2236, horizon: 0x995f44, fog: 0x3b333a, sunColor: 0xff8a54, sunIntensity: 1.2, sunPos: [-46, 18, 30], hemiIntensity: 0.36, lanternMult: 2.6 },
+    };
+
+    /* =====================================================================
+       11. DEDICATED SINGLE 7-PUZUO DOUGONG EXPLORER
+       ===================================================================== */
+    const explorerParts = [];
+    function buildDougongExplorer() {
+      explorerScene.add(new THREE.HemisphereLight(0xf6efe2, 0x26292e, 0.95));
+      const k = new THREE.DirectionalLight(0xfff1d8, 2.2); k.position.set(5, 8, 6); explorerScene.add(k);
+      const r = new THREE.DirectionalLight(0x88b4de, 0.9); r.position.set(-6, 4, -5); explorerScene.add(r);
+
+      const mWood = baseMats.timberRed.clone();
+      const mGold = baseMats.timberPine.clone();
+
+      const addPart = (name, desc, mesh, offset) => {
+        mesh.userData.basePos = mesh.position.clone();
+        mesh.userData.explodeOffset = offset;
+        mesh.userData.partName = name;
+        mesh.userData.partDesc = desc;
+        explorerScene.add(mesh);
+        explorerParts.push(mesh);
+      };
+
+      const base = new THREE.Group();
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.45, 0.88, 16), mWood); col.position.y = -1.24;
+      const lane = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.38, 0.34), mWood); lane.position.y = -0.68;
+      base.add(col, lane);
+      addPart('柱头与阑额（无普拍枋）', '柱头直接承托阑额，不设普拍枋，是唐代大木作最具辨识度的时代特征。', base, new THREE.Vector3(0, -1.1, 0));
+
+      const ludou = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.38, 0.38, 4), mGold);
+      ludou.rotation.y = Math.PI / 4; ludou.position.y = -0.26;
+      addPart('坐斗（栌斗）', '位于整组斗拱最底层，汇总上部全部荷载并均匀传递至柱头。', ludou, new THREE.Vector3(0, -0.35, 0));
+
+      const nidao = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.30, 0.28), mWood);
+      nidao.position.y = 0.08;
+      addPart('泥道拱', '横向承托额枋与墙体，与华拱十字正交咬合。', nidao, new THREE.Vector3(0, 0.15, -0.85));
+
+      const hg1 = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, 1.8), mWood);
+      hg1.position.set(0, 0.28, 0.55);
+      addPart('第一跳华拱', '第一层向外悬挑的弓形悬臂梁，托起檐口荷载。', hg1, new THREE.Vector3(0, 0.45, 0.85));
+
+      const hg2 = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.28, 2.4), mWood);
+      hg2.position.set(0, 0.62, 0.85);
+      addPart('第二跳华拱与交互斗', '第二层向外悬挑华拱，呈现唐代“偷心造”疏朗韵律。', hg2, new THREE.Vector3(0, 0.85, 1.25));
+
+      const ang1 = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.28, 3.0), mGold);
+      ang1.position.set(0, 0.96, 1.02); ang1.rotation.x = 0.24;
+      addPart('第一下昂（批竹昂）', '利用杠杆原理平衡深远出檐重力与室内梁架荷载，前端斜削如竹刃。', ang1, new THREE.Vector3(0, 1.25, 1.65));
+
+      const ang2 = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.28, 3.35), mGold);
+      ang2.position.set(0, 1.30, 1.22); ang2.rotation.x = 0.24;
+      addPart('第二下昂与耍头', '第二层双下昂配合蚂蚱头状耍头，将出跳推至极深处。', ang2, new THREE.Vector3(0, 1.65, 2.0));
+
+      const ling = new THREE.Mesh(new THREE.BoxGeometry(2.25, 0.28, 0.26), mWood);
+      ling.position.set(0, 1.62, 2.02);
+      addPart('令拱与撩檐槫', '斗拱最外端构件，横向直接承托撩檐槫与屋檐椽尾。', ling, new THREE.Vector3(0, 2.15, 2.45));
+    }
+
+    /* =====================================================================
+       12. 7 SCHOLARLY HOTSPOTS & EVIDENCE GRADING
+       ===================================================================== */
+    const HOTSPOTS = {
+      roof: {
+        title: '东大殿庑殿顶与唐式鸱尾',
+        badge: '现存实貌',
+        pos: new THREE.Vector3(8.2, TERRACE.upperY + EH.ridgeY + 1.2, 0.5),
+        html: `<p>采用唐代最高等级的<strong>单檐庑殿顶</strong>，举折平缓舒展（约 1:4.6），出檐深远约 3.6 米，绝非明清高陡屋面。</p><p>正脊两端耸立雄浑内弯的<strong>唐式鸱尾</strong>，筒瓦瓦垄节奏分明。</p>`,
+      },
+      dougong: {
+        title: '七铺作柱头铺作与单补间',
+        badge: '现存实貌',
+        pos: new THREE.Vector3(2.55, TERRACE.upperY + 7.2, 10.2),
+        html: `<p>柱头铺作为<strong>七铺作双抄双下昂，重拱偷心造</strong>，高度近乎柱高之半；<strong>补间铺作每间仅一朵</strong>（五铺作），疏朗雄浑。</p>`,
+      },
+      columns: {
+        title: '金箱斗底槽与无普拍枋',
+        badge: '现存实貌',
+        pos: new THREE.Vector3(-7.45, TERRACE.upperY + 3.6, 9.1),
+        html: `<p><strong>面阔七间、进深四间</strong>，外檐柱 22 根、内金柱 14 根组成“金箱斗底槽”。柱身带收分、侧脚与生起，柱头直接承托阑额、<strong>不设普拍枋</strong>。</p>`,
+      },
+      truss: {
+        title: '明栿平暗与隐蔽草栿',
+        badge: '公开营造规范参照',
+        pos: new THREE.Vector3(0, TERRACE.upperY + 9.4, 2.5),
+        html: `<p>平暗天花之下可见工整的<strong>月梁造明栿</strong>；天花之上隐藏着粗犷的<strong>草栿、蜀柱、叉手与托脚</strong>三角形承重构架。</p>`,
+      },
+      doors: {
+        title: '前檐板门与直棂窗',
+        badge: '现存实貌',
+        pos: new THREE.Vector3(0, TERRACE.upperY + 2.6, 9.2),
+        html: `<p>前檐中央五间设厚重唐式<strong>板门</strong>（明间微开），尽间设<strong>直棂窗</strong>，仅施土朱暗红刷饰。</p>`,
+      },
+      pagoda: {
+        title: '北魏祖师塔（东南山坡）',
+        badge: '现存实貌',
+        pos: new THREE.Vector3(27, TERRACE.zushiY + 11.2, -5),
+        html: `<p>位于东大殿<strong>东南山坡</strong>独立台地上的<strong>北魏</strong>砖塔（非唐代），六角形双层白灰塔身，上层保留古朴的<strong>人字拱</strong>与火焰龛。</p>`,
+      },
+      wenshu: {
+        title: '金代文殊殿（下院北侧）',
+        badge: '现存实貌',
+        pos: new THREE.Vector3(-22, 9.2, 52),
+        html: `<p>建于<strong>金天会十五年（1137年）</strong>，坐北朝南，面阔七间单檐悬山顶，殿内采用大跨度<strong>减柱造</strong>布局。</p>`,
+      },
+    };
+
+    const hotspotsLayer = document.getElementById('hotspots-layer');
+    const pinElements = {};
+    Object.entries(HOTSPOTS).forEach(([id, data]) => {
+      const pin = document.createElement('div');
+      pin.className = 'hotspot-pin';
+      pin.innerHTML = `<span class="hotspot-dot"></span><span class="hotspot-tag">${data.title}</span>`;
+      pin.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openDrawer(data.title, data.badge, data.html);
+      });
+      hotspotsLayer.appendChild(pin);
+      pinElements[id] = pin;
+    });
+
+    function openDrawer(title, badge, html) {
+      document.getElementById('drawer-title').textContent = title;
+      const b = document.getElementById('drawer-badge');
+      b.textContent = badge;
+      b.className = 'evidence-badge ' + (badge.startsWith('现存实貌') ? 'extant' : '');
+      document.getElementById('drawer-body').innerHTML = html;
+      document.getElementById('info-drawer').classList.add('visible');
+    }
+
+    /* =====================================================================
+       13. 6 PRESET CAMERAS & 6-NODE CINEMATIC AUTO TOUR
+       ===================================================================== */
+    const CAM_PRESETS = {
+      hero:     { pos: new THREE.Vector3(16.5, 9.6, 36.5),  target: new THREE.Vector3(0, 14.2, 2.0) },
+      precinct: { pos: new THREE.Vector3(52, 42, 98),       target: new THREE.Vector3(0, 8, 24) },
+      front:    { pos: new THREE.Vector3(0, 15.2, 40),      target: new THREE.Vector3(0, 14.5, 0) },
+      dougong:  { pos: new THREE.Vector3(5.4, 15.8, 14.2),  target: new THREE.Vector3(2.4, 15.8, 8.8) },
+      interior: { pos: new THREE.Vector3(0, 11.8, 7.6),     target: new THREE.Vector3(0, 13.4, -2.5) },
+      wenshu:   { pos: new THREE.Vector3(14, 10.2, 66),     target: new THREE.Vector3(-18, 5.5, 52) },
+    };
+
+    let camFly = null;
+    function flyTo(key, dur = 1.45) {
+      const p = CAM_PRESETS[key];
+      if (!p) return;
+      camFly = {
+        startPos: camera.position.clone(),
+        endPos: p.pos.clone(),
+        startTarget: controls.target.clone(),
+        endTarget: p.target.clone(),
+        t: 0, dur,
+      };
+    }
+
+    const TOUR_NODES = [
+      { title: '1 / 6 · 五台山麓与全寺非对称台地格局', desc: '鸟瞰坐东朝西的佛光寺全寺：三面环山，下院天王殿、北侧金代文殊殿、南侧伽蓝殿与高台东大殿自然错落。', pos: [52, 42, 98], target: [0, 8, 24], dur: 5.5 },
+      { title: '2 / 6 · 拾级而上：砖砌窑洞、陡峭踏道与东大殿正立面', desc: '仰望高台挡土墙下的砖砌窑洞与陡峭中央踏道，东大殿面阔七间、深远出檐气势沉静雄浑。', pos: [14, 9.8, 35], target: [0, 14.6, 0], dur: 5.5 },
+      { title: '3 / 6 · 檐下微距：七铺作双抄双下昂与单补间铺作', desc: '近观柱头七铺作双抄双下昂与每间仅一朵的补间铺作，柱头直接承托阑额、无普拍枋。', pos: [5.4, 15.8, 14.2], target: [2.4, 15.8, 8.8], dur: 5.5 },
+      { title: '4 / 6 · 穿门入殿：金箱斗底槽内柱网与平暗天花', desc: '穿过微开的明间板门，金箱斗底槽内柱网、月梁造明栿与平暗天花托起庄严佛坛。', pos: [0, 11.8, 7.4], target: [0, 13.6, -2.5], dur: 5.5 },
+      { title: '5 / 6 · 测绘透视与屋架剖切：揭秘隐蔽草栿', desc: '切换测绘透视并掀开前坡屋面与平暗天花，平暗之上的草栿、蜀柱、叉手与托脚一览无余。', pos: [18, 22, 22], target: [0, 17.8, 0], dur: 6.0, onEnter: () => { setBlueprint(true); setDissectMode('cutaway'); } },
+      { title: '6 / 6 · 侧后俯瞰：平缓庑殿顶与东南山坡北魏祖师塔', desc: '俯瞰东大殿平缓舒展的庑殿顶举折与唐式鸱尾，远眺东南山坡独立台地上的北魏六角形祖师塔。', pos: [36, 28, -22], target: [10, 16, -2], dur: 6.0, onEnter: () => { setBlueprint(false); setDissectMode('assembled'); } },
+    ];
+
+    function startTour() {
+      if (state.inDougongExplorer) toggleDougongExplorer(false);
+      state.tourActive = true;
+      state.tourPaused = false;
+      state.tourIndex = 0;
+      state.tourNodeElapsed = 0;
+      document.getElementById('tour-caption').classList.add('visible');
+      document.getElementById('tour-pause').textContent = '暂停';
+      applyTourNode(0);
+    }
+
+    function applyTourNode(idx) {
+      const node = TOUR_NODES[idx];
+      document.getElementById('tour-step-title').textContent = node.title;
+      document.getElementById('tour-desc').textContent = node.desc;
+      if (node.onEnter) node.onEnter();
+      else if (idx === 0) { setBlueprint(false); setDissectMode('assembled'); }
+      camFly = {
+        startPos: camera.position.clone(),
+        endPos: new THREE.Vector3(...node.pos),
+        startTarget: controls.target.clone(),
+        endTarget: new THREE.Vector3(...node.target),
+        t: 0, dur: 2.0,
+      };
+    }
+
+    function exitTour() {
+      state.tourActive = false;
+      state.tourPaused = false;
+      document.getElementById('tour-caption').classList.remove('visible');
+    }
+
+    controls.addEventListener('start', () => {
+      camFly = null;
+      if (state.tourActive && !state.tourPaused) {
+        state.tourPaused = true;
+        document.getElementById('tour-pause').textContent = '继续';
+      }
+    });
+
+    /* =====================================================================
+       14. MODE SWITCHERS, MATERIAL SYNC & UI EVENTS
+       ===================================================================== */
+    function refreshMaterials() {
+      dualMeshes.forEach(mesh => {
+        const tier = mesh.userData.tierName;
+        const isDimmed = state.activeLayer && tier && tier !== state.activeLayer;
+        if (isDimmed) {
+          mesh.material = bpEnvelopeMat;
+        } else {
+          mesh.material = state.blueprint ? mesh.userData.bpMat : mesh.userData.weatheredMat;
+        }
+      });
+      blueprintEdges.forEach(line => {
+        line.material.opacity = state.blueprint ? 0.56 : 0;
+      });
+    }
+
+    function setBlueprint(enabled) {
+      state.blueprint = enabled;
+      document.getElementById('btn-blueprint').classList.toggle('active', enabled);
+      refreshMaterials();
+    }
+
+    function setDissectMode(mode) {
+      state.dissectMode = mode;
+      document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('gold-active', b.dataset.mode === mode));
+      document.getElementById('layer-strip').classList.toggle('visible', mode !== 'assembled');
+      document.getElementById('cutaway-toggles').classList.toggle('visible', mode === 'cutaway');
+      if (mode === 'assembled') {
+        state.activeLayer = null;
+        document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+        refreshMaterials();
+      }
+      updatePeelVisibility();
+    }
+
+    function updatePeelVisibility() {
+      const isCut = state.dissectMode === 'cutaway';
+      peelableRoofMeshes.forEach(m => { m.visible = !(isCut && state.peelRoof); });
+      peelableCeilingMeshes.forEach(m => { m.visible = !(isCut && state.peelCeiling); });
+    }
+
+    function toggleDougongExplorer(show) {
+      state.inDougongExplorer = show;
+      controls.enabled = !show;
+      explorerControls.enabled = show;
+      document.getElementById('btn-dougong-explorer').classList.toggle('active', show);
+      document.getElementById('dougong-hud').classList.toggle('visible', show);
+      document.getElementById('bottom-dock').style.display = show ? 'none' : 'flex';
+      hotspotsLayer.style.display = show ? 'none' : 'block';
+      if (show) exitTour();
+    }
+
+    document.querySelectorAll('[data-time]').forEach(b => b.addEventListener('click', () => {
+      state.timeOfDay = b.dataset.time;
+      document.querySelectorAll('[data-time]').forEach(x => x.classList.toggle('gold-active', x.dataset.time === state.timeOfDay));
+    }));
+    document.getElementById('btn-blueprint').addEventListener('click', () => setBlueprint(!state.blueprint));
+    document.getElementById('btn-hotspots').addEventListener('click', () => {
+      state.showHotspots = !state.showHotspots;
+      hotspotsLayer.style.opacity = state.showHotspots ? '1' : '0';
+      document.getElementById('btn-hotspots').classList.toggle('gold-active', state.showHotspots);
+    });
+    document.getElementById('btn-dougong-explorer').addEventListener('click', () => toggleDougongExplorer(!state.inDougongExplorer));
+    document.getElementById('btn-exit-dougong').addEventListener('click', () => toggleDougongExplorer(false));
+
+    document.getElementById('dougong-slider').addEventListener('input', (e) => {
+      state.dougongExplode = Number(e.target.value) / 100;
+      document.getElementById('dougong-explode-val').textContent = `${e.target.value}%`;
+    });
+
+    document.querySelectorAll('[data-cam]').forEach(b => b.addEventListener('click', () => {
+      document.querySelectorAll('[data-cam]').forEach(x => x.classList.remove('gold-active'));
+      b.classList.add('gold-active');
+      exitTour();
+      flyTo(b.dataset.cam);
+    }));
+
+    document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => setDissectMode(b.dataset.mode)));
+    document.getElementById('chk-peel-roof').addEventListener('change', (e) => { state.peelRoof = e.target.checked; updatePeelVisibility(); });
+    document.getElementById('chk-peel-ceiling').addEventListener('change', (e) => { state.peelCeiling = e.target.checked; updatePeelVisibility(); });
+
+    document.querySelectorAll('.chip').forEach(chip => chip.addEventListener('click', () => {
+      const l = chip.dataset.layer;
+      state.activeLayer = state.activeLayer === l ? null : l;
+      document.querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c.dataset.layer === state.activeLayer));
+      refreshMaterials();
+    }));
+
+    document.getElementById('btn-tour').addEventListener('click', startTour);
+    document.getElementById('tour-pause').addEventListener('click', () => {
+      state.tourPaused = !state.tourPaused;
+      document.getElementById('tour-pause').textContent = state.tourPaused ? '继续' : '暂停';
+    });
+    document.getElementById('tour-restart').addEventListener('click', startTour);
+    document.getElementById('tour-exit').addEventListener('click', exitTour);
+
+    document.getElementById('drawer-close').addEventListener('click', () => document.getElementById('info-drawer').classList.remove('visible'));
+    document.getElementById('btn-note').addEventListener('click', () => document.getElementById('note-modal').classList.add('visible'));
+    document.getElementById('note-close').addEventListener('click', () => document.getElementById('note-modal').classList.remove('visible'));
+
+    const toggleClean = () => {
+      state.cleanMode = !state.cleanMode;
+      document.body.classList.toggle('clean-mode', state.cleanMode);
+    };
+    document.getElementById('btn-clean').addEventListener('click', toggleClean);
+    document.getElementById('restore-ui-btn').addEventListener('click', toggleClean);
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === '1') flyTo('hero');
+      if (e.key === '2') flyTo('precinct');
+      if (e.key === '3') flyTo('front');
+      if (e.key === '4') flyTo('dougong');
+      if (e.key === '5') flyTo('interior');
+      if (e.key === '6') flyTo('wenshu');
+      if (e.key.toLowerCase() === 'x') setBlueprint(!state.blueprint);
+      if (e.key.toLowerCase() === 'e') setDissectMode(state.dissectMode === 'exploded' ? 'assembled' : 'exploded');
+      if (e.key.toLowerCase() === 'h') toggleClean();
+      if (e.key.toLowerCase() === 'r') { setDissectMode('assembled'); flyTo('hero'); }
+      if (e.key === 'Escape') {
+        document.getElementById('info-drawer').classList.remove('visible');
+        document.getElementById('note-modal').classList.remove('visible');
+      }
+      if (e.code === 'Space' && !e.target.matches('button,input')) {
+        e.preventDefault();
+        if (!state.tourActive) startTour();
+        else { state.tourPaused = !state.tourPaused; document.getElementById('tour-pause').textContent = state.tourPaused ? '继续' : '暂停'; }
+      }
+    });
+
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let downPos = { x: 0, y: 0 };
+    renderer.domElement.addEventListener('pointerdown', (e) => { downPos = { x: e.clientX, y: e.clientY }; });
+    renderer.domElement.addEventListener('pointerup', (e) => {
+      if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 6) return;
+      pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+      pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+      if (state.inDougongExplorer) {
+        raycaster.setFromCamera(pointer, explorerCamera);
+        const hits = raycaster.intersectObjects(explorerParts, true);
+        if (hits.length) {
+          let obj = hits[0].object;
+          while (obj && !obj.userData.partName && obj.parent) obj = obj.parent;
+          if (obj && obj.userData.partName) {
+            openDrawer(obj.userData.partName, '公开营造规范参照', `<p>${obj.userData.partDesc}</p>`);
+          }
+        }
+        return;
+      }
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(clickableMeshes, false);
+      if (hits.length) {
+        const id = hits[0].object.userData.hotspotId;
+        if (HOTSPOTS[id]) openDrawer(HOTSPOTS[id].title, HOTSPOTS[id].badge, HOTSPOTS[id].html);
+      }
+    });
+
+    /* =====================================================================
+       15. INITIALIZE SCENE & MAIN ANIMATION LOOP
+       ===================================================================== */
+    buildPrecinct();
+    buildEastHall();
+    buildEnvironment();
+    buildDougongExplorer();
+
+    window.addEventListener('resize', () => {
+      const w = window.innerWidth, h = window.innerHeight;
+      camera.aspect = w / h; camera.updateProjectionMatrix();
+      explorerCamera.aspect = w / h; explorerCamera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    });
+
+    const clock = new THREE.Clock();
+    const tmpVec = new THREE.Vector3();
+    let currentShadowRange = 36;
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const elapsed = clock.elapsedTime;
+
+      // Time-of-day smooth interpolation
+      const tp = TIME_PRESETS[state.timeOfDay];
+      skyUniforms.topColor.value.lerp(new THREE.Color(tp.top), dt * 2.5);
+      skyUniforms.horizonColor.value.lerp(new THREE.Color(tp.horizon), dt * 2.5);
+      scene.fog.color.lerp(new THREE.Color(tp.fog), dt * 2.5);
+      sunLight.color.lerp(new THREE.Color(tp.sunColor), dt * 2.5);
+      sunLight.intensity = THREE.MathUtils.lerp(sunLight.intensity, tp.sunIntensity, dt * 2.5);
+      sunLight.position.lerp(new THREE.Vector3(...tp.sunPos), dt * 2.0);
+      hemiLight.intensity = THREE.MathUtils.lerp(hemiLight.intensity, tp.hemiIntensity, dt * 2.5);
+
+      // Dynamic crisp shadow frustum: tighten around East Hall (±26m) when close, widen (±78m) for overview
+      const distToEH = camera.position.distanceTo(new THREE.Vector3(0, 14, 0));
+      const targetRange = distToEH < 56 ? 26 : 78;
+      if (Math.abs(currentShadowRange - targetRange) > 0.5) {
+        currentShadowRange = THREE.MathUtils.lerp(currentShadowRange, targetRange, dt * 3.0);
+        sunLight.shadow.camera.left = -currentShadowRange;
+        sunLight.shadow.camera.right = currentShadowRange;
+        sunLight.shadow.camera.top = currentShadowRange;
+        sunLight.shadow.camera.bottom = -currentShadowRange;
+        sunLight.shadow.camera.updateProjectionMatrix();
+      }
+      sunLight.target.position.lerp(new THREE.Vector3(0, 10, distToEH < 56 ? 0 : 28), dt * 2.5);
+
+      // Exploded dissection smooth vertical animation
+      tierNames.forEach(n => {
+        const targetY = state.dissectMode === 'exploded' ? tierExplodeY[n] : 0;
+        tierCurrentY[n] = THREE.MathUtils.lerp(tierCurrentY[n], targetY, dt * 4.5);
+        tierGroups[n].position.y = tierCurrentY[n];
+      });
+
+      // Camera flight
+      if (camFly) {
+        camFly.t += dt / camFly.dur;
+        const k = Math.min(1, camFly.t);
+        const ease = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+        camera.position.lerpVectors(camFly.startPos, camFly.endPos, ease);
+        controls.target.lerpVectors(camFly.startTarget, camFly.endTarget, ease);
+        if (k >= 1) camFly = null;
+      }
+
+      // 6-Node Cinematic Tour
+      if (state.tourActive && !state.tourPaused) {
+        const node = TOUR_NODES[state.tourIndex];
+        state.tourNodeElapsed += dt;
+        document.getElementById('tour-progress-bar').style.width = `${Math.min(100, (state.tourNodeElapsed / node.dur) * 100)}%`;
+        if (state.tourNodeElapsed >= node.dur) {
+          state.tourNodeElapsed = 0;
+          state.tourIndex = (state.tourIndex + 1) % TOUR_NODES.length;
+          applyTourNode(state.tourIndex);
+        }
+      }
+
+      // 5 Continuous Micro-Animations
+      mistPlanes.forEach(p => { p.position.x = p.userData.baseX + Math.sin(elapsed * p.userData.speed) * 9; });
+      pineCanopies.forEach((c, i) => { c.rotation.z = Math.sin(elapsed * 0.9 + i) * 0.035; });
+      lanternLights.forEach((l, i) => { l.intensity = (18 + Math.sin(elapsed * 4.2 + i * 2) * 4.5) * tp.lanternMult; });
+      if (dustPoints) dustPoints.position.y = Math.sin(elapsed * 0.45) * 0.35;
+      if (incensePoints) {
+        const ip = incensePoints.geometry.attributes.position;
+        for (let i = 0; i < ip.count; i++) {
+          let y = ip.getY(i) + dt * 0.45;
+          if (y > TERRACE.upperY + 5.4) y = TERRACE.upperY + 1.2;
+          ip.setY(i, y);
+        }
+        ip.needsUpdate = true;
+      }
+
+      // Anti-ground-clipping clamp
+      if (controls.target.y < 0.4) controls.target.y = 0.4;
+      const groundAtCam = getTerrainHeight(camera.position.x, camera.position.z);
+      if (camera.position.y < groundAtCam + 0.8) camera.position.y = groundAtCam + 0.8;
+
+      if (state.inDougongExplorer) {
+        explorerParts.forEach(p => {
+          p.position.copy(p.userData.basePos).addScaledVector(p.userData.explodeOffset, state.dougongExplode);
+        });
+        explorerControls.update();
+        renderer.render(explorerScene, explorerCamera);
+      } else {
+        controls.update();
+        renderer.render(scene, camera);
+
+        if (state.showHotspots && !state.cleanMode) {
+          Object.entries(HOTSPOTS).forEach(([id, data]) => {
+            tmpVec.copy(data.pos);
+            tmpVec.project(camera);
+            const pin = pinElements[id];
+            if (tmpVec.z > 1 || tmpVec.z < -1) {
+              pin.style.display = 'none';
+            } else {
+              pin.style.display = 'flex';
+              pin.style.left = `${(tmpVec.x * 0.5 + 0.5) * window.innerWidth}px`;
+              pin.style.top = `${(-tmpVec.y * 0.5 + 0.5) * window.innerHeight}px`;
+            }
+          });
+        }
+      }
+    }
+
+    const hideLoading = () => {
+      const lo = document.getElementById('loading-overlay');
+      if (lo) lo.classList.add('hidden');
+    };
+    if (document.readyState === 'complete') {
+      setTimeout(hideLoading, 200);
+    } else {
+      window.addEventListener('load', () => setTimeout(hideLoading, 300));
+    }
+    setTimeout(hideLoading, 2200);
+    animate();
+  </script>
+
+  <!-- 零依赖浏览器端 ZIP 打包器（导出最终 index.html 时会自动剔除本段，确保上线产物零国外外链） -->
+  
+
+
+<style id="museum-back-style">
+  .museum-back-pill {
+    position: fixed;
+    left: 14px;
+    bottom: 14px;
+    z-index: 99999;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(13, 17, 23, 0.78);
+    border: 1px solid rgba(226, 169, 75, 0.48);
+    color: #f4e6c8;
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 500;
+    text-decoration: none;
+    backdrop-filter: blur(8px);
+    box-shadow: 0 4px 14px rgba(0,0,0,0.35);
+    transition: all 0.18s ease;
+  }
+  .museum-back-pill:hover {
+    background: rgba(217, 119, 6, 0.88);
+    border-color: #fbbf24;
+    color: #ffffff;
+    transform: translateY(-1px);
+  }
+</style>
+<a class="museum-back-pill" href="../../index.html" title="返回中国古建数字档案馆总览">← 返回数字总馆</a>
+
+</body></html>

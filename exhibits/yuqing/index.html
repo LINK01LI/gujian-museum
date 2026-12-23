@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>玉清昭应宫：东京天宫 — 北宋皇家道教宫观数字复原</title>
+  <script type="module" crossorigin src="./assets/index-C5pzHPuQ.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-BtUO25Bu.css">
+</head>
+<body>
+  <div id="app">
+    <div id="canvas-container" aria-label="玉清昭应宫三维数字复原画布"></div>
+
+    <!-- Loading Overlay -->
+    <div id="loading-overlay" class="loading-overlay">
+      <div class="loading-card">
+        <div class="loading-seal">宋</div>
+        <h1>玉清昭应宫：东京天宫</h1>
+        <p class="loading-sub">Yuqing Zhaoying Palace · The Lost Celestial Sanctuary of Northern Song</p>
+        <div class="loading-bar-track">
+          <div id="loading-bar-fill" class="loading-bar-fill"></div>
+        </div>
+        <p id="loading-status" class="loading-status">正在构筑北宋木构礼序与光影空间…</p>
+      </div>
+    </div>
+
+    <!-- Main UI Layer -->
+    <div id="ui-layer" class="ui-layer">
+      <!-- Top Left: Exhibition Title -->
+      <header class="title-block">
+        <div class="title-eyebrow">北宋东京汴梁 · 数字展览复原</div>
+        <h1 class="title-main">玉清昭应宫：东京天宫</h1>
+        <div class="title-en">Yuqing Zhaoying Palace — The Lost Celestial Sanctuary of Northern Song</div>
+        <div class="title-disclaimer">展示性复原 · 非考古定论</div>
+      </header>
+
+      <!-- Top Right: Utility & Atmosphere Controls -->
+      <div class="top-right-controls">
+        <div class="control-pill time-switcher" role="group" aria-label="时间氛围切换">
+          <button class="pill-btn" data-time="dawn" title="晨曦 (快捷键 1)">晨曦</button>
+          <button class="pill-btn active" data-time="noon" title="正昼 (快捷键 2)">正昼</button>
+          <button class="pill-btn" data-time="dusk" title="暮色 (快捷键 3)">暮色</button>
+        </div>
+        <div class="control-pill util-actions">
+          <button id="btn-evidence" class="pill-btn" title="查看全宫历史证据边界与复原说明">复原说明</button>
+          <button id="btn-help" class="pill-btn" title="查看操作说明与快捷键">帮助</button>
+          <button id="btn-pure" class="pill-btn" title="隐藏界面进入纯净展示模式 (快捷键 H)">纯净展示</button>
+        </div>
+      </div>
+
+      <!-- Bottom Center: Primary Mode & View Bar -->
+      <nav class="bottom-dock" aria-label="主模式与视角控制">
+        <div class="dock-section mode-tabs" role="tablist">
+          <button class="dock-btn active" data-mode="free" role="tab" aria-selected="true">自由浏览</button>
+          <button class="dock-btn" data-mode="tour" role="tab" aria-selected="false">自动导览</button>
+          <button class="dock-btn" data-mode="dissect" role="tab" aria-selected="false">主殿解析</button>
+        </div>
+        <div class="dock-divider"></div>
+        <div id="preset-views" class="dock-section preset-views">
+          <button class="view-btn active" data-view="overview">总览</button>
+          <button class="view-btn" data-view="entrance">南阙入口</button>
+          <button class="view-btn" data-view="mainhall">中轴主殿</button>
+          <button class="view-btn" data-view="closeup">侧向近观</button>
+        </div>
+      </nav>
+
+      <!-- Guided Tour Narrative HUD -->
+      <section id="tour-hud" class="tour-hud hidden" aria-live="polite">
+        <div class="tour-header">
+          <span id="tour-step-badge" class="tour-badge">第 1 / 6 幕</span>
+          <h2 id="tour-title" class="tour-title">云海初瞻 · 东京天宫全景</h2>
+          <div class="tour-actions">
+            <button id="btn-tour-toggle" class="mini-btn primary">暂停</button>
+            <button id="btn-tour-restart" class="mini-btn">重播</button>
+            <button id="btn-tour-exit" class="mini-btn">退出导览</button>
+          </div>
+        </div>
+        <p id="tour-desc" class="tour-desc"></p>
+        <div class="tour-progress-row">
+          <div id="tour-dots" class="tour-dots"></div>
+          <div class="tour-bar-track">
+            <div id="tour-bar-fill" class="tour-bar-fill"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Main Hall Dissection Inspector Panel -->
+      <aside id="dissect-panel" class="side-panel left-panel hidden" aria-label="玉皇大殿三维结构解析">
+        <div class="panel-header">
+          <div>
+            <div class="panel-kicker">重点主殿深度解析</div>
+            <h2 class="panel-title">玉皇大殿 · 宋式木构</h2>
+          </div>
+          <button id="btn-dissect-exit" class="icon-close" title="退出解析并恢复场景">×</button>
+        </div>
+
+        <div class="panel-block">
+          <div class="block-label">三维结构视图</div>
+          <div class="segmented-group" id="dissect-state-group">
+            <button class="seg-btn active" data-dstate="complete">完整</button>
+            <button class="seg-btn" data-dstate="layered">分层</button>
+            <button class="seg-btn" data-dstate="exploded">爆炸</button>
+          </div>
+        </div>
+
+        <div class="panel-block">
+          <div class="block-label">构件层级高亮（点击可单独检视）</div>
+          <div class="part-grid" id="dissect-part-group">
+            <button class="part-btn active" data-part="all">全部构件</button>
+            <button class="part-btn" data-part="platform">台基 · 须弥座</button>
+            <button class="part-btn" data-part="columns">柱网 · 格子门</button>
+            <button class="part-btn" data-part="brackets">檐下 · 斗拱额枋</button>
+            <button class="part-btn" data-part="roof">屋顶 · 举折重檐</button>
+          </div>
+        </div>
+
+        <div id="dissect-note" class="dissect-note"></div>
+
+        <div class="panel-footer">
+          <button id="btn-dissect-reset" class="action-btn secondary">重置模型与视角</button>
+          <button id="btn-dissect-done" class="action-btn primary">返回总场景</button>
+        </div>
+      </aside>
+
+      <!-- Building Info & Evidence Drawer -->
+      <aside id="info-panel" class="side-panel right-panel hidden" aria-label="建筑学术说明">
+        <div class="panel-header">
+          <div>
+            <div id="info-zone" class="panel-kicker">中轴核心区</div>
+            <h2 id="info-title" class="panel-title">玉皇大殿</h2>
+          </div>
+          <button id="btn-info-close" class="icon-close" title="关闭信息面板">×</button>
+        </div>
+        <div id="info-tags" class="evidence-tags"></div>
+        <div class="info-scroll">
+          <div class="info-section">
+            <h3>空间与展示说明</h3>
+            <p id="info-summary"></p>
+          </div>
+          <div class="info-section">
+            <h3>史料与同代参照</h3>
+            <p id="info-reference"></p>
+          </div>
+          <div class="info-section">
+            <h3>推演与未定边界</h3>
+            <p id="info-uncertainty"></p>
+          </div>
+        </div>
+        <div class="panel-footer">
+          <button id="btn-info-dissect" class="action-btn primary hidden">进入主殿三维解析</button>
+          <button id="btn-info-overview" class="action-btn secondary">恢复总览视角</button>
+        </div>
+      </aside>
+
+      <!-- Subtle Interaction Hint -->
+      <div id="hover-tooltip" class="hover-tooltip hidden"></div>
+      <div id="toast-banner" class="toast-banner hidden"></div>
+    </div>
+
+    <!-- Pure Mode Restore Button -->
+    <button id="btn-exit-pure" class="exit-pure-btn hidden" title="恢复界面 (快捷键 H)">恢复展览界面 (H)</button>
+
+    <!-- Evidence Boundary Modal -->
+    <div id="modal-evidence" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-evidence-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <div class="panel-kicker">学术声明与证据分层</div>
+            <h2 id="modal-evidence-title">《玉清昭应宫：东京天宫》复原说明</h2>
+          </div>
+          <button class="icon-close modal-close" data-close="modal-evidence">×</button>
+        </div>
+        <div class="modal-body" id="evidence-modal-body"></div>
+      </div>
+    </div>
+
+    <!-- Help & Shortcuts Modal -->
+    <div id="modal-help" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-help-title">
+      <div class="modal-card modal-compact">
+        <div class="modal-header">
+          <div>
+            <div class="panel-kicker">观展指引</div>
+            <h2 id="modal-help-title">交互操作与快捷键</h2>
+          </div>
+          <button class="icon-close modal-close" data-close="modal-help">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="help-grid">
+            <div class="help-item"><strong>鼠标左键拖拽</strong><span>环绕旋转视角（导览播放中拖拽将自动暂停并转入自由浏览）</span></div>
+            <div class="help-item"><strong>滚轮缩放</strong><span>平滑推进或拉远镜头</span></div>
+            <div class="help-item"><strong>鼠标右键拖拽</strong><span>水平或垂直平移观察焦点</span></div>
+            <div class="help-item"><strong>点击场景建筑</strong><span>高亮对应殿宇并展开历史说明与证据分级</span></div>
+            <div class="help-item"><strong>1 / 2 / 3</strong><span>一键切换晨曦、正昼、暮色三种光照氛围</span></div>
+            <div class="help-item"><strong>Space</strong><span>自动导览模式下暂停或继续播放</span></div>
+            <div class="help-item"><strong>H</strong><span>切换纯净展示模式（隐藏或恢复所有界面）</span></div>
+            <div class="help-item"><strong>Esc</strong><span>关闭弹窗、信息面板或退出当前特殊模式</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<style id="museum-back-style">
+  .museum-back-pill {
+    position: fixed;
+    left: 14px;
+    bottom: 14px;
+    z-index: 99999;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(13, 17, 23, 0.78);
+    border: 1px solid rgba(226, 169, 75, 0.48);
+    color: #f4e6c8;
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 500;
+    text-decoration: none;
+    backdrop-filter: blur(8px);
+    box-shadow: 0 4px 14px rgba(0,0,0,0.35);
+    transition: all 0.18s ease;
+  }
+  .museum-back-pill:hover {
+    background: rgba(217, 119, 6, 0.88);
+    border-color: #fbbf24;
+    color: #ffffff;
+    transform: translateY(-1px);
+  }
+</style>
+<a class="museum-back-pill" href="../../index.html" title="返回中国古建数字档案馆总览">← 返回数字总馆</a>
+
+</body>
+</html>
